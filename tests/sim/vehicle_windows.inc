@@ -1,6 +1,6 @@
 // Real host, simulated window commands. See examples/vehicle-windows/test.sh.
-bool loadVehicleWindows();
-namespace windowTest {
+bool loadExampleAddon(const char* file);
+namespace exampleTest {
 static int panes = 15, up, down, writes, invalid;
 static bool leaving;
 
@@ -24,7 +24,7 @@ static int run(const std::string& mode) {
     DllMain((HMODULE)0x5000, DLL_PROCESS_ATTACH, nullptr);
     frames(60);
     if (mode == "missing") g_ndb.erase(0xDA11EA31D6B94BA3ull);
-    CHECK(loadVehicleWindows(), "load Vehicle Windows");
+    CHECK(loadExampleAddon("VehicleWindows.asi"), "load Vehicle Windows");
     frames(8);
     tap(mode == "larp" ? VK_F4 : VK_F7);
     frames(15);
@@ -60,4 +60,4 @@ static int run(const std::string& mode) {
     printf("%d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
 }
-} // namespace windowTest
+} // namespace exampleTest
