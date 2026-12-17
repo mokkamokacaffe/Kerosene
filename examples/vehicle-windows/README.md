@@ -1,18 +1,29 @@
-# Vehicle Windows 0.1.0
+# Vehicle Windows 0.2.0
 
-A standalone story-mode addon for testing individual panes with Kerosene API 1.1 or later.
+A standalone story-mode addon for Kerosene API 1.1 or later.
 
-Build with this folder’s `build.bat` in Visual Studio 2022 x64. With the game closed, put only **VehicleWindows.asi** beside **Kerosene.asi** in the mods folder. Open **Addons → Vehicle Windows** while seated. Press **Left** to lower or **Right** to raise. The selector returns to **Ready** so either direction works again immediately. All Windows applies to slots 0–3. Exit the game and remove the addon to uninstall.
+Build with this folder’s `build.bat` in Visual Studio 2022 x64. With the game closed, replace the previous **VehicleWindows.asi** beside **Kerosene.asi** in the mods folder. Keep one copy. Open **Addons → Vehicle Windows** while seated. Press **Left** to lower or **Right** to raise. The selector returns to **Ready** after each command. Exit the game and remove the addon to uninstall.
 
-Each input sends a single request per eligible slot. It leaves persistence and manual controls to the game. **[No glass]** means the intact check returned false and the command will skip that slot. The SDK labels the roll commands inferred. Slot names follow the door layout provisionally and need vehicle tests. No glass is removed, repaired or replaced.
+| Window | Slot on the tested four-door vehicle |
+| --- | ---: |
+| Front Left | 0 |
+| Front Right | 1 |
+| Rear Left | 2 |
+| Rear Right | 3 |
+
+**All Windows** requests the same direction once for each of these four slots. The game handles persistence and manual controls. Vehicle layouts vary. A missing, broken or fixed pane may ignore the request. The addon never repairs, replaces or removes glass.
+
+In 0.1.0 a false `IS_VEHICLE_WINDOW_INTACT` reading blocked both commands. [VISE's 1.0.2.1 reference](https://github.com/letilav0/VISE/blob/c7dbaae95db574380e746c29ef195404c1e40a88/docs/re-deep/vehicle-physics-controls-1.0.2.1.md#L139-L145) reports that the check includes rolled state as well as glass and collision data. The addon now records that signal only for diagnostics. It no longer labels a pane as missing. The SDK labels the roll commands inferred, so confirm movement visually.
 
 ## Validate in free roam
 
-1. Choose an intact, stationary four-door sedan. Start with all panes visibly up. Select **Log Window Marker** and note the WIN number.
-2. Use the game's own window control to lower the driver window. As soon as it stops, log another marker. Repeat after raising it. Note the actual window position beside each number.
-3. In the addon tap Left once on Front Left. Wait two seconds before doing anything else. Record which pane moved, its direction and whether it stayed there. Tap Right, wait two seconds and repeat for all four rows.
-4. Try All Windows in both directions. Then lower one pane manually, close the menu and reopen it. Confirm the addon did not change it. If a window is already broken, check whether the addon skips it.
-5. Share just the vehicle model, observations and matching redacted **vehicle-windows** lines from **ViceHook.log**. REQUEST records the direction before sending, AFTER samples about 1.5 seconds later if still in the same vehicle, and OBSERVE marks a manual check. The next action supersedes any pending sample. Slot -1 denotes a group or snapshot. Intact values are 1 for intact, 0 for absent or damaged and -1 for unavailable. They do not measure opening height.
+1. Start with an intact, stationary four-door sedan and all panes visibly up. Select **Log Window Marker** and note the WIN number.
+2. Lower **Front Left** in the addon. Wait two seconds, then raise it in the addon. Wait two more seconds. Mark any difference between the request and what you see.
+3. Use the game's own controls to lower and raise the driver window. Mark each position after movement stops. Try lowering and raising it again using the addon.
+4. Test **Front Right** and **Rear Left** independently. Confirm the correct pane moves both ways. Repeat with **Rear Right**, then use **All Windows** down and up. Allow at least two seconds between commands.
+5. Share just the model, observed positions and matching redacted **vehicle-windows** lines from **ViceHook.log**. Keep `REQUEST_UP` or `REQUEST_DOWN`, `SENT_UP` or `SENT_DOWN`, `AFTER` and any `OBSERVE` entries. `SENT` counts calls issued. It cannot confirm movement.
+
+A command and its follow-up use the same WIN number and slot. A manual marker gets its own number without canceling the pending sample. The latest command supersedes any earlier sample. The addon samples after about 1.5 seconds if you are still in the same vehicle. Slot -1 means all four panes or a manual snapshot. The intact readings are raw booleans (1 or 0), or -1 when unavailable. They cannot measure opening height.
 
 ## Simulator
 
@@ -22,4 +33,4 @@ From the repository root on Linux with Bash, g++ and Python 3, run
 bash examples/vehicle-windows/test.sh /path/to/vicehook/data/natives-1794606036.json
 ```
 
-This checks menu input, one-shot dispatch, markers, missing natives, exiting and slot bounds with simulated game responses.
+The simulator checks menu input, slot mapping, both directions with stale zero readings, one-shot dispatch, marker numbering, missing natives, vehicle changes and exit handling. It uses simulated game responses.

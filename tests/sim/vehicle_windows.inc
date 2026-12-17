@@ -42,18 +42,31 @@ static int run(const std::string& mode) {
         frames(24);
         shot("vehicle_windows");
         CHECK(press("Front Left", VK_LEFT) && down == 1 && writes == 1, "left lowers a single window");
+        panes = 14;
+        CHECK(press("Log Window Marker", VK_RETURN) && loggedSince("WIN #2 OBSERVE", 0) == 1 &&
+              loggedSince("intact[0..3]=0,1,1,1", 0) && writes == 1, "manual marker records a false intact signal");
         frames(105);
-        CHECK(writes == 1 && loggedSince("AFTER", 0) == 1, "one follow-up sample without reapplying");
-        CHECK(press("Front Left", VK_RIGHT) && up == 1 && writes == 2, "right raises from neutral");
-        CHECK(press("Front Right", VK_RIGHT) && up == 5 && writes == 3, "front right maps to provisional slot 2");
-        panes = 13;
+        CHECK(writes == 1 && loggedSince("WIN #1 AFTER", 0) == 1, "manual marker preserves original follow-up ID");
+        CHECK(!simHasPrefix(simTexts(), "Front Left [No glass]"), "a zero reading does not label a pane missing");
+        CHECK(press("Front Left", VK_RIGHT) && up == 1 && writes == 2 &&
+              loggedSince("SENT_UP slot=0 count=1", 0), "right issues raise even with a zero reading");
+        down = 0;
+        CHECK(press("Front Left", VK_LEFT) && down == 1 && writes == 3, "lower again after manual raise with stale zero");
+        CHECK(press("Front Right", VK_LEFT) && down == 3 && writes == 4, "front right maps to slot 1");
+        CHECK(press("Rear Left", VK_LEFT) && down == 7 && writes == 5, "rear left maps to slot 2");
+        CHECK(press("Rear Right", VK_LEFT) && down == 15 && writes == 6, "rear right maps to slot 3");
+        panes = 0;
+        up = down = 0;
         frames(24);
-        CHECK(press("Rear Left", VK_LEFT) && writes == 3, "missing glass is skipped");
-        CHECK(press("All Windows", VK_LEFT) && writes == 6 && down == 13, "lower intact slots");
-        CHECK(press("All Windows", VK_RIGHT) && writes == 9 && up == 13, "raise intact slots");
-        CHECK(press("Log Window Marker", VK_RETURN) && loggedSince("OBSERVE", 0) == 1 && writes == 9, "read-only marker");
+        CHECK(press("All Windows", VK_RIGHT) && writes == 10 && up == 15 &&
+              loggedSince("SENT_UP slot=-1 count=4", 0), "raise all four after all intact signals go low");
+        CHECK(press("All Windows", VK_LEFT) && writes == 14 && down == 15, "lower all four despite zero readings");
+        const auto changed = g_simTime;
+        g_playerVeh = newEnt(1, mkey("elegy"), 0, 0, 0, 0);
+        frames(105);
+        CHECK(!loggedSince("AFTER", changed) && writes == 14, "switching cars cancels the old follow-up");
         leaving = true;
-        CHECK(press("Front Left", VK_LEFT) && writes == 9, "stop on exit");
+        CHECK(press("Front Left", VK_LEFT) && writes == 14, "stop on exit");
         CHECK(!invalid, "vehicle and slot bounds");
     }
     CHECK(g_argMismatch.empty(), "NativeDB cell counts match");

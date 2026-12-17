@@ -1,4 +1,4 @@
-// One-shot commands. An intact pane can be up, down or moving.
+// One-shot commands. The intact signal is diagnostic only.
 #define NOMINMAX
 #include "kerosene_addon.h"
 #include "natives.h"
@@ -10,14 +10,20 @@ struct Slot {
     int index;
     const char* label;
     KeroItem item;
-    int intact;
 };
-Slot slots[] = {{0, "Front Left", 0, -1}, {1, "Rear Left", 0, -1},
-                {2, "Front Right", 0, -1}, {3, "Rear Right", 0, -1},
-                {-1, "All Windows", 0, -1}};
-Ped driver;
+// Windows are ordered by row on the tested four-door vehicle, unlike door slots.
+Slot slots[] = {{0, "Front Left", 0}, {1, "Front Right", 0},
+                {2, "Rear Left", 0}, {3, "Rear Right", 0},
+                {-1, "All Windows", 0}};
+Ped player;
 Vehicle shown;
-double refresh, followUp;
+double refresh;
+struct Sample {
+    unsigned id;
+    int slot;
+    double remaining;
+};
+Sample followUp;
 unsigned sequence;
 bool canCheck, canExit;
 
@@ -35,24 +41,23 @@ int intact(int index) {
 
 bool ready() {
     const Ped p = PLAYER::PLAYER_PED_ID();
-    if (shown.valid() && driver == p && current(p) == shown) return true;
+    if (shown.valid() && player == p && current(p) == shown) return true;
     api->notify(api->context, "Get seated and wait for the window list");
     return false;
 }
 
-void snapshot(const char* stage, int index) {
+void snapshot(unsigned id, const char* stage, int index) {
     char line[160];
     const auto model = nativeExists(0x6DEF2C9A2589560Cull) ? vh::invoke<uint64_t>(0x6DEF2C9A2589560Cull, shown) : 0;
     std::snprintf(line, sizeof line, "WIN #%u %s model=%016llX slot=%d intact[0..3]=%d,%d,%d,%d",
-        sequence, stage, static_cast<unsigned long long>(model), index, intact(0), intact(1), intact(2), intact(3));
+        id, stage, static_cast<unsigned long long>(model), index, intact(0), intact(1), intact(2), intact(3));
     api->log(api->context, KEROSENE_LOG_INFO, line);
 }
 
 void KEROSENE_CALL mark(void*) {
     if (!ready()) return;
     ++sequence;
-    followUp = 0;
-    snapshot("OBSERVE", -1);
+    snapshot(sequence, "OBSERVE", -1);
     char text[48];
     std::snprintf(text, sizeof text, "Window marker WIN #%u", sequence);
     api->notify(api->context, text);
@@ -60,50 +65,44 @@ void KEROSENE_CALL mark(void*) {
 
 void KEROSENE_CALL command(void* data, int32_t value) {
     auto& slot = *static_cast<Slot*>(data);
-    if (value == 1) return;
+    if (value != 0 && value != 2) return;
     api->item_set_list(api->context, slot.item, 1);
     if (!ready()) return;
     const bool up = value == 2;
     ++sequence;
-    snapshot(up ? "REQUEST_UP" : "REQUEST_DOWN", slot.index);
+    snapshot(sequence, up ? "REQUEST_UP" : "REQUEST_DOWN", slot.index);
     const int first = slot.index < 0 ? 0 : slot.index;
     const int last = slot.index < 0 ? 3 : slot.index;
     int sent = 0;
     for (int i = first; i <= last; ++i) {
-        if (intact(i) == 0) continue;
+        // Even after manually raising a pane the intact query can read zero.
+        // Gating on it would prevent both raising and lowering that pane.
         if (up) VEHICLE::ROLL_UP_WINDOW(shown, i);
         else VEHICLE::ROLL_DOWN_WINDOW(shown, i);
         ++sent;
     }
     char text[96];
+    std::snprintf(text, sizeof text, "WIN #%u SENT_%s slot=%d count=%d", sequence, up ? "UP" : "DOWN", slot.index, sent);
+    api->log(api->context, KEROSENE_LOG_INFO, text);
     std::snprintf(text, sizeof text, "WIN #%u %s %s (%d sent)", sequence, slot.label, up ? "up" : "down", sent);
     api->notify(api->context, text);
-    followUp = 1.5;  // sample the latest action only, never reapply it
+    followUp = {sequence, slot.index, 1.5};  // sample the latest action only, never reapply it
 }
 
 void KEROSENE_CALL tick(void*, double dt) {
     refresh -= dt;
-    if (followUp > 0) {
-        followUp -= dt;
-        if (followUp <= 0 && PLAYER::PLAYER_PED_ID() == driver && current(driver) == shown)
-            snapshot("AFTER", -1);
+    if (followUp.remaining > 0) {
+        followUp.remaining -= dt;
+        if (followUp.remaining <= 0 && PLAYER::PLAYER_PED_ID() == player && current(player) == shown)
+            snapshot(followUp.id, "AFTER", followUp.slot);
     }
     if (!(api->get_state(api->context) & KEROSENE_STATE_MENU_OPEN) || refresh > 0) return;
     refresh = 0.2;
     const Ped p = PLAYER::PLAYER_PED_ID();
     const Vehicle v = current(p);
-    if (driver != p || shown != v) followUp = 0;
-    driver = p;
+    if (player != p || shown != v) followUp = {};
+    player = p;
     shown = v;
-    for (auto& slot : slots) {
-        if (slot.index < 0) continue;
-        const int state = v.valid() ? intact(slot.index) : -1;
-        if (slot.intact == state) continue;
-        slot.intact = state;
-        char label[64];
-        std::snprintf(label, sizeof label, "%s%s", slot.label, state == 0 ? " [No glass]" : "");
-        api->item_set_label(api->context, slot.item, label);
-    }
 }
 } // namespace
 
@@ -114,7 +113,7 @@ KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_info(KeroseneAddonInfoV1* o
     out->abi_minor = 1;
     std::snprintf(out->id, sizeof out->id, "vehicle-windows");
     std::snprintf(out->name, sizeof out->name, "Vehicle Windows");
-    std::snprintf(out->version, sizeof out->version, "0.1.0");
+    std::snprintf(out->version, sizeof out->version, "0.2.0");
     return KEROSENE_OK;
 }
 
@@ -133,22 +132,22 @@ KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_init(const KeroseneApiV1* h
     canExit = nativeExists(0x9FEA8FB799F9C643ull) != FALSE;
     static const char* const options[] = {"Down", "Ready", "Up"};
     for (auto& slot : slots) {
-        slot.intact = -1;
         slot.item = api->add_list(c, page, slot.label,
             "Left lowers, right raises. One request per press. Positions may vary by vehicle.",
             options, 3, 1, command, &slot);
         if (!slot.item) return KEROSENE_ERROR;
     }
     if (!api->add_action(c, page, "Log Window Marker",
-        "Mark what you see in ViceHook.log. Intact glass can be up or down.", mark, nullptr))
+        "Mark what you see in ViceHook.log. Glass readings do not confirm window position.", mark, nullptr))
         return KEROSENE_ERROR;
     return api->register_tick(c, tick, nullptr);
 }
 
 KEROSENE_EXPORT void KEROSENE_CALL kerosene_addon_shutdown() {
-    driver = {};
+    player = {};
     shown = {};
-    refresh = followUp = 0;
+    refresh = 0;
+    followUp = {};
     api = nullptr;
 }
 }
