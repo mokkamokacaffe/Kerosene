@@ -1,0 +1,144 @@
+// Vehicle Seats through the real addon loader and menu. See examples/vehicle-seats/test.sh.
+bool loadVehicleSeats();
+
+namespace seatTest {
+static uint64_t aim, hit, taken, reserved, dead, lastVehicle;
+static int passengers, writes, lastSeat, probes, badQueries;
+static bool refuse, leaving;
+
+bool native(const std::string& n) {
+    const auto& c = g_cells;
+    if (n == "GET_ENTITY_PLAYER_IS_FREE_AIMING_AT") {
+        if (aim) { *reinterpret_cast<Entity*>(c[1]) = {aim, 0xBEEF}; g_ret[0] = 1; }
+    } else if (n == "IS_GAMEPLAY_CAM_RENDERING") g_ret[0] = 1;
+    else if (n == "START_EXPENSIVE_SYNCHRONOUS_SHAPE_TEST_LOS_PROBE") {
+        ++probes;
+        g_ret[0] = 7;
+    } else if (n == "GET_SHAPE_TEST_RESULT") {
+        *reinterpret_cast<uint64_t*>(c[1]) = hit ? 1 : 0;
+        if (hit) *reinterpret_cast<Entity*>(c[4]) = {hit, 0xBEEF};
+        g_ret[0] = 2;
+    } else if (n == "GET_VEHICLE_MAX_NUMBER_OF_PASSENGERS") g_ret[0] = passengers;
+    else if (n == "IS_PED_EXITING_TRANSPORT") g_ret[0] = leaving;
+    else if (n == "IS_ENTITY_DEAD") g_ret[0] = c[0] == dead;
+    else if (n == "GET_PED_IN_VEHICLE_SEAT" || n == "IS_VEHICLE_SEAT_FREE") {
+        const int seat = int(c[2]);
+        if (seat < -1 || seat >= passengers || seat >= 63) { ++badQueries; return true; }
+        const uint64_t bit = uint64_t(1) << (seat + 1);
+        const bool mine = c[0] == g_playerVeh && seat == g_simRiderSeat;
+        if (n == "GET_PED_IN_VEHICLE_SEAT") retEnt(mine ? PLAYER : (taken & bit) ? 0xABC : 0);
+        else g_ret[0] = !mine && !((taken | reserved) & bit);
+    } else if (n == "SET_PED_INTO_VEHICLE") {
+        ++writes;
+        lastVehicle = c[2];
+        lastSeat = int(c[4]);
+        if (!refuse) { g_playerVeh = lastVehicle; g_simRiderSeat = lastSeat; }
+    } else return false;
+    return true;
+}
+
+static int run(const std::string& mode) {
+    active = true;
+    Ent player;
+    player.model = PLAYER_KEY;
+    W[PLAYER] = player;
+    g_pedOk.insert(PLAYER_KEY);
+    DllMain((HMODULE)0x5000, DLL_PROCESS_ATTACH, nullptr);
+    frames(60);
+    if (mode == "missing") g_ndb.erase(0x355B131B1FAD3E4Eull);
+    CHECK(loadVehicleSeats(), "load the Vehicle Seats addon");
+    frames(8);
+    tap(mode == "larp" ? VK_F4 : VK_F7);
+    frames(15);
+    CHECK(open("Addons") && open("Vehicle Seats"), "open Addons > Vehicle Seats");
+    if (g_fail) return 1;
+    auto shown = [](const char* s) { return simHasPrefix(simTexts(), s); };
+    auto press = [](const char* s) {
+        if (!selectRow(s, 15)) return false;
+        tap(VK_RETURN); frames(16); return true;
+    };
+    auto back = [] { tap(VK_BACK); frames(15); };
+    if (mode == "missing") {
+        CHECK(shown("Seat controls unavailable") && !shown("Drive That Vehicle") && !writes, "fail closed without a seat native");
+    } else {
+        shot("vehicle_seats");
+        CHECK(press("Switch Seat") && shown("Get in a vehicle") && !shown("Seat 1"), "no seats on foot");
+        back();
+        const auto nearCar = newEnt(1, mkey("banshee"), 1, 0, 0, 0);
+        const auto car = newEnt(1, mkey("elegy"), 5, 0, 0, 0);
+        passengers = 3;
+        g_camYaw = 90;
+        CHECK(press("Drive That Vehicle") && !writes && probes == 1, "no hit never selects the nearest car");
+        hit = nearCar;
+        aim = PLAYER;
+        CHECK(press("Drive That Vehicle") && !writes && probes == 1, "positive non-vehicle hit blocks fallback");
+        aim = dead = car;
+        CHECK(press("Drive That Vehicle") && !writes, "reject a destroyed vehicle");
+        dead = 0;
+        taken = 1;
+        CHECK(press("Drive That Vehicle") && !writes, "leave an occupied driver alone");
+        taken = 0;
+        reserved = 1;
+        CHECK(press("Drive That Vehicle") && !writes, "reject an empty but reserved seat");
+        reserved = 0;
+        CHECK(press("Drive That Vehicle") && writes == 1 && lastVehicle == car && lastSeat == -1,
+              "aim wins over the nearer vehicle and row 1 maps to driver");
+        CHECK(press("Drive That Vehicle") && writes == 1, "no cross-vehicle jump while seated");
+        taken = 2;
+        CHECK(press("Switch Seat") && shown("Seat 1 - Driver  [You]") && shown("Seat 2 - Front passenger  [Occupied]") &&
+              shown("Seat 4 - Rear right") && !shown("Seat 5"), "four seats with current and occupied indicators");
+        shot("switch_seat");
+        CHECK(press("Seat 1") && writes == 1, "selecting the current row never reseats the player");
+        CHECK(press("Next Available Seat") && lastSeat == 1 && writes == 2, "skip the occupied passenger");
+        CHECK(press("Seat 4") && lastSeat == 2 && writes == 3, "direct numbered selection");
+        CHECK(press("Next Available Seat") && lastSeat == -1 && writes == 4, "wrap to the driver");
+        CHECK(selectRow("Seat 3", 10), "select a free row");
+        taken = 14;
+        tap(VK_RETURN); frames(18);
+        CHECK(writes == 4, "recheck a seat taken before activation");
+        CHECK(press("Next Available Seat") && writes == 4, "all other seats taken");
+        taken = 0;
+        passengers = 0;
+        frames(20);
+        CHECK(!shown("Seat 2") && press("Next Available Seat") && writes == 4, "single seat hides old rows");
+        passengers = 7;
+        frames(20);
+        CHECK(shown("Seat 8") && press("Seat 8") && lastSeat == 6 && writes == 5, "more than four seats");
+        CHECK(selectRow("Seat 1", 12), "select driver before changing vehicle");
+        g_playerVeh = nearCar;
+        g_simRiderSeat = 0;
+        tap(VK_RETURN); frames(20);
+        CHECK(writes == 5, "old selection cannot move the player in a different car");
+        leaving = true;
+        frames(20);
+        CHECK(shown("Get in a vehicle") && !shown("Seat 1"), "hide controls while leaving");
+        leaving = false;
+        passengers = 1000;
+        frames(20);
+        CHECK(shown("Seat count unavailable") && !shown("Seat 1"), "reject implausible capacity");
+        back();
+        g_playerVeh = 0;
+        aim = 0;
+        passengers = 1;
+        refuse = true;
+        auto before = g_notes.size();
+        CHECK(press("Drive That Vehicle") && lastVehicle == nearCar && writes == 6, "use a fresh camera hit");
+        frames(85);
+        CHECK(writes == 6 && notedSince("Could not confirm", before), "report a refused move without retrying");
+        g_camPitch = 0; g_camYaw = 1;  // neither projected point is centered in this fixture
+        CHECK(press("Drive That Vehicle") && writes == 6, "ambiguous camera units never guess a vehicle");
+        const double logStart = g_simTime;
+        aim = car;
+        CHECK(press("Drive That Vehicle") && writes == 7, "start one more request");
+        g_playerVeh = car;
+        g_simRiderSeat = -1;
+        frames(80);
+        CHECK(writes == 7 && loggedSince("Now in seat 1", logStart), "delayed seating confirmed without a second write");
+        CHECK(!badQueries, "no out-of-range seat queries (%d)", badQueries);
+    }
+    for (auto& [name, pair] : g_argMismatch) printf("%s pushed %d cells, expected %d\n", name.c_str(), pair.first, pair.second);
+    CHECK(g_argMismatch.empty(), "NativeDB cell counts match");
+    printf("%d passed, %d failed\n", g_pass, g_fail);
+    return g_fail ? 1 : 0;
+}
+}  // namespace seatTest
