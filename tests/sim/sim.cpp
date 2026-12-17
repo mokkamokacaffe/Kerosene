@@ -529,8 +529,8 @@ static bool simWantedNative(const std::string& n, const std::vector<uint64_t>& c
     return true;
 }
 
-#ifdef KEROSENE_SIM_VEHICLE_SEATS
-namespace seatTest { static bool active; bool native(const std::string& name); }
+#ifdef KEROSENE_SIM_EXAMPLE
+namespace exampleTest { static bool active; bool native(const std::string& name); }
 #endif
 
 uint64_t* nativeCall() {
@@ -546,8 +546,8 @@ uint64_t* nativeCall() {
     auto& c = g_cells;
     auto E = [&](size_t i) { return c.size() > i ? c[i] : 0; };
     auto ent = [&](size_t i) -> Ent* { auto f = W.find(E(i)); return f == W.end() ? nullptr : &f->second; };
-#ifdef KEROSENE_SIM_VEHICLE_SEATS
-    if (seatTest::active && seatTest::native(n)) return g_ret;
+#ifdef KEROSENE_SIM_EXAMPLE
+    if (exampleTest::active && exampleTest::native(n)) return g_ret;
 #endif
     if (g_tpWorld && tpNative(n, c, g_ret)) return g_ret;
     if (g_simWanted && simWantedNative(n, c)) return g_ret;
@@ -4476,14 +4476,14 @@ int simCalls(const char* name) { return countCalls(name); }
 bool simEntityExists(uint64_t id) { return alive(id); }
 uint64_t simLastEntity(int kind) { uint64_t last = 0; for (auto& [id, e] : W) if (e.kind == kind && alive(id) && id > last) last = id; return last; }
 
-#ifdef KEROSENE_SIM_VEHICLE_SEATS
-#include "vehicle_seats.inc"
+#ifdef KEROSENE_SIM_EXAMPLE
+#include KEROSENE_SIM_EXAMPLE
 #endif
 
 int main() {
     for (auto& n : kNDB) g_ndb[n.id] = &n;
-#ifdef KEROSENE_SIM_VEHICLE_SEATS
-    if (const char* mode = getenv("KEROSENE_SIM_VEHICLE_SEATS")) return seatTest::run(mode);
+#ifdef KEROSENE_SIM_EXAMPLE
+    if (const char* mode = getenv("KEROSENE_SIM_EXAMPLE_CASE")) return exampleTest::run(mode);
 #endif
     if (const char* phase = getenv("KEROSENE_SIM_TRAINING")) {
         Ent player;

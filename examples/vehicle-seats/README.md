@@ -1,32 +1,44 @@
-# Vehicle Seats
+# Vehicle Seats 0.3.0
 
-Standalone Kerosene addon prototype for [#234](https://github.com/ACDevkit/Kerosene/issues/234). It uses the existing public addon API and ViceHook SDK. It can be tested without replacing Kerosene.
+Standalone Kerosene story-mode addon for [#234](https://github.com/ACDevkit/Kerosene/issues/234). Requires addon API 1.1 or later. Build with this directory’s `build.bat` using Visual Studio 2022 x64, Desktop development with C++ and the Windows SDK.
 
-## Try it in story mode
+With the game closed, replace your previous **VehicleSeats.asi** in the mods folder beside Kerosene.asi. Keep one copy. Open **Addons → Vehicle Seats**. Remove the addon with the game closed to uninstall.
 
-1. Build the addon using this directory’s `build.bat` on Windows with Visual Studio 2022 or newer, Desktop development with C++ and the Windows SDK.
-2. With the game closed, place **VehicleSeats.asi** in the [mods directory](../../docs/ADDONS.md#install-an-addon) beside **Kerosene.asi** and **ViceHook.dll**. Keep one copy. Start the game and open **Addons → Vehicle Seats**.
-3. On foot, aim at a vehicle or an occupant through a window. Use **Get in Driver Seat** to take the wheel. If an NPC is driving, the addon tries the first free passenger seat for them. If the car is full or the move fails, it tries to make that driver exit. You enter only after the driver seat is free. This can interrupt the NPC’s current task.
-4. Use **Get in Passenger Seat** to board without disturbing anyone. If all passenger seats are full or reserved, you stay on foot even if the driver seat is empty.
-5. While seated, open **Switch Seat**. **Next Available Seat** skips unavailable seats and wraps around. Select a numbered row to move directly. **[You]** marks your seat. Grey **[Occupied]** rows include reserved seats.
-6. To remove the addon, exit the game and remove only **VehicleSeats.asi**.
+## Target on foot
 
-## Targeting and limits
+- **Free Aim** uses the first free-aim hit or a camera ray if there was no hit. The center dot marks the sight line. Aim at the vehicle or a visible occupant. A wall or another object can block the ray.
+- **Nearest** chooses the closest eligible vehicle returned by the game's nearby list in the selected band, including vehicles behind you. The white dot follows a projected target. A car visible at long distance can be absent from this short list.
+- **Target** shows distance in miles. A translucent red rectangle with a 70% opacity border marks the vehicle’s approximate screen position. The overlay leaves paint and materials alone. It is hidden in Clean Mode. The addon API exposes page drawing but does not identify the selected row.
+- Preview is sampled about every 150 ms. Activation checks again and rejects a changed target. If the frame or distance looks wrong, wait before pressing Enter.
 
-The white dot marks screen center while you’re on foot on the Vehicle Seats page. The addon API exposes page drawing but does not identify the highlighted row. The dot disappears inside Switch Seat, when seated, when the menu closes and in Clean Mode. It is an aiming guide, not a lock indicator.
+| Range | Exact player-to-vehicle distance | Approximate miles |
+| --- | --- | --- |
+| Close | 0–100 m | 0–0.062 |
+| Medium | Over 100 through 500 m | 0.062–0.311 |
+| Far | Over 500 through 3,000 m | 0.311–1.864 |
 
-The addon uses the current free-aim hit, falling back to a camera ray on a miss. Both require a loaded vehicle within three miles (4,828.032 m) of the player. Actual targeting distance depends on game streaming and collision. A miss never selects the closest car. If the camera direction cannot be resolved, try aiming directly at the vehicle.
+These are separate bands. The ray starts at the gameplay camera and ends at the upper limit. Longer ranges cannot load distant objects or see through obstructions.
 
-The driver is seat 1 (script index -1). Passenger labels use a conventional four-seat car layout. Other vehicles can map the indexes differently. Higher seats are numbered. The menu checks the live maximum passenger count plus the driver and rejects counts outside 1–64 total seats. If your addon page limit is lower than the number of rows, raise **Max Items Per Page** in Addon Settings or cycle through the available seats.
+## Entry and switching
 
-Driver takeover only targets the original NPC. If the seat stays occupied or a different driver takes it, the attempt stops. No occupant is deleted. The addon waits up to one second to confirm the player’s move and never repeats it automatically. Check **ViceHook.log** for `vehicle-seats` messages.
+1. **Get in Driver Seat** tries to move an NPC driver to the first free passenger slot. If full or refused, the addon requests their exit. It waits for the driver seat to be free and cancels if a different driver takes it.
+2. **Get in Passenger Seat** takes the first free passenger slot without displacing anyone. If the game moves you into the driver seat, the addon tries to return you to the chosen seat while it is free. After two corrections it stops to avoid an endless animation loop. **Release Seat Hold** stops correction or cancels a pending handoff. Exit, changing vehicles and Turn Everything Off also stop correction.
+3. **Switch Seat** lists up to 64 seats. Seat 1 is the driver (script index -1). The first four labels assume a regular car. Other models can differ. Choose a numbered row or **Next Available Seat** to skip unavailable positions and wrap around. Only a successful game confirmation establishes where you ended up.
+
+## Metro experiment
+
+The addon checks for a rail carriage and a transport passenger when the normal vehicle query is empty. It tries the reported model seat count if the rail passenger count is missing. A bench can still be a scenario with no controllable vehicle seat. A nearby train by itself does not establish that the player is aboard.
+
+**Rail Driver Exit** defaults to **Off**. With a stopped train, choose the clear platform side relative to the carriage, **Left 3 m** or **Right 3 m**. The addon cannot check platform clearance. On foot, aim at the cab and request driver entry. If normal handoff fails and the original NPC is still confirmed as the driver, it attempts one lateral move. If the driver seat stays occupied or reserved the player stays outside. Reaching the seat does not enable train controls or change AI routing.
+
+**Log Seat Marker** records a numbered snapshot in ViceHook.log. Capture one on the platform facing the carriage, one after sitting normally, and another after trying the feature. Share only the redacted vehicle-seats lines and what happened on screen. A NEARBY_RAIL line is diagnostic only.
 
 ## Simulator
 
-On Linux with g++, Bash, Python 3 and the ViceHook native database, run from the repository root:
+On Linux with g++, Bash, Python 3 and a ViceHook native database, run from the repository root
 
 ```sh
 bash examples/vehicle-seats/test.sh /path/to/vicehook/data/natives-1794606036.json
 ```
 
-This compiles the actual addon into the simulator, exercises the host menu and checks the aiming dot, distance limits, driver handoff, passenger selection, capacity, occupancy changes, wrapping, missing natives, refused moves and delayed confirmation. The two menu key configurations simulate input only. Physical seat mapping and camera targeting still require a game test.
+The focused suite exercises the addon host, real menu actions and simulated game responses. Range, occupancy changes, passenger correction and rail behavior still need game validation.
