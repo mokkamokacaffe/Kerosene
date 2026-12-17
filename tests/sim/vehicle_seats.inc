@@ -4,7 +4,10 @@ bool loadVehicleSeats();
 namespace seatTest {
 static uint64_t aim, hit, taken, reserved, dead, lastVehicle;
 static int passengers, writes, lastSeat, probes, badQueries;
-static bool refuse, leaving;
+static bool refuse, leaving, refuseNpc, refuseExit, otherPlayer;
+static uint64_t driver, driven;
+static int moves, exits, movedTo;
+static float rayLength;
 
 bool native(const std::string& n) {
     const auto& c = g_cells;
@@ -13,12 +16,20 @@ bool native(const std::string& n) {
     } else if (n == "IS_GAMEPLAY_CAM_RENDERING") g_ret[0] = 1;
     else if (n == "START_EXPENSIVE_SYNCHRONOUS_SHAPE_TEST_LOS_PROBE") {
         ++probes;
+        const float x = fcell(c[2]) - fcell(c[0]), y = fcell(c[2], 1) - fcell(c[0], 1), z = fcell(c[3]) - fcell(c[1]);
+        rayLength = std::sqrt(x*x + y*y + z*z);
         g_ret[0] = 7;
     } else if (n == "GET_SHAPE_TEST_RESULT") {
         *reinterpret_cast<uint64_t*>(c[1]) = hit ? 1 : 0;
         if (hit) *reinterpret_cast<Entity*>(c[4]) = {hit, 0xBEEF};
         g_ret[0] = 2;
     } else if (n == "GET_VEHICLE_MAX_NUMBER_OF_PASSENGERS") g_ret[0] = passengers;
+    else if (n == "GET_VEHICLE_PED_IS_USING" && driver && c[0] == driver) retEnt(driven);
+    else if (n == "IS_PED_A_PLAYER" && driver && c[0] == driver) g_ret[0] = otherPlayer;
+    else if (n == "CLEAR_PED_TASKS_IMMEDIATELY" && driver && c[0] == driver) {
+        ++exits;
+        if (!refuseExit) { taken &= ~1ull; driven = 0; }
+    }
     else if (n == "IS_PED_EXITING_TRANSPORT") g_ret[0] = leaving;
     else if (n == "IS_ENTITY_DEAD") g_ret[0] = c[0] == dead;
     else if (n == "GET_PED_IN_VEHICLE_SEAT" || n == "IS_VEHICLE_SEAT_FREE") {
@@ -26,15 +37,34 @@ bool native(const std::string& n) {
         if (seat < -1 || seat >= passengers || seat >= 63) { ++badQueries; return true; }
         const uint64_t bit = uint64_t(1) << (seat + 1);
         const bool mine = c[0] == g_playerVeh && seat == g_simRiderSeat;
-        if (n == "GET_PED_IN_VEHICLE_SEAT") retEnt(mine ? PLAYER : (taken & bit) ? 0xABC : 0);
+        if (n == "GET_PED_IN_VEHICLE_SEAT") retEnt(mine ? PLAYER : (taken & bit) ?
+            (seat == -1 && driver && driven == c[0] ? driver : 0xABC) : 0);
         else g_ret[0] = !mine && !((taken | reserved) & bit);
     } else if (n == "SET_PED_INTO_VEHICLE") {
+        if (driver && c[0] == driver) {
+            ++moves;
+            movedTo = int(c[4]);
+            if (movedTo < 0 || movedTo >= passengers || c[2] != driven) { ++badQueries; return true; }
+            if (!refuseNpc) taken = (taken & ~1ull) | (1ull << (movedTo + 1));
+            return true;
+        }
         ++writes;
         lastVehicle = c[2];
         lastSeat = int(c[4]);
         if (!refuse) { g_playerVeh = lastVehicle; g_simRiderSeat = lastSeat; }
     } else return false;
     return true;
+}
+
+static bool dotVisible() {
+    shot("seat_dot");
+    FILE* f = fopen((g_root + "seat_dot.txt").c_str(), "r");
+    if (!f) return false;
+    char line[512];
+    bool found = false;
+    while (fgets(line, sizeof line, f)) if (std::string(line).find("101015ef") != std::string::npos) found = true;
+    fclose(f);
+    return found;
 }
 
 static int run(const std::string& mode) {
@@ -59,31 +89,34 @@ static int run(const std::string& mode) {
     };
     auto back = [] { tap(VK_BACK); frames(15); };
     if (mode == "missing") {
-        CHECK(shown("Seat controls unavailable") && !shown("Drive That Vehicle") && !writes, "fail closed without a seat native");
+        CHECK(shown("Seat controls unavailable") && !shown("Get in Driver Seat") && !writes, "fail closed without a seat native");
     } else {
         shot("vehicle_seats");
+        CHECK(dotVisible(), "entry page draws an aiming dot on foot");
         CHECK(press("Switch Seat") && shown("Get in a vehicle") && !shown("Seat 1"), "no seats on foot");
+        CHECK(!dotVisible(), "no dot on the seat list");
         back();
         const auto nearCar = newEnt(1, mkey("banshee"), 1, 0, 0, 0);
         const auto car = newEnt(1, mkey("elegy"), 5, 0, 0, 0);
         passengers = 3;
         g_camYaw = 90;
-        CHECK(press("Drive That Vehicle") && !writes && probes == 1, "no hit never selects the nearest car");
+        CHECK(press("Get in Driver Seat") && !writes && probes == 1, "no hit never selects the nearest car");
+        CHECK(std::fabs(rayLength - 4828.032f) < 0.01f, "camera ray reaches three miles");
         hit = nearCar;
         aim = PLAYER;
-        CHECK(press("Drive That Vehicle") && !writes && probes == 1, "positive non-vehicle hit blocks fallback");
+        CHECK(press("Get in Driver Seat") && !writes && probes == 1, "positive non-vehicle hit blocks fallback");
         aim = dead = car;
-        CHECK(press("Drive That Vehicle") && !writes, "reject a destroyed vehicle");
+        CHECK(press("Get in Driver Seat") && !writes, "reject a destroyed vehicle");
         dead = 0;
         taken = 1;
-        CHECK(press("Drive That Vehicle") && !writes, "leave an occupied driver alone");
+        CHECK(press("Get in Driver Seat") && !writes, "reject a stale occupant handle");
         taken = 0;
         reserved = 1;
-        CHECK(press("Drive That Vehicle") && !writes, "reject an empty but reserved seat");
+        CHECK(press("Get in Driver Seat") && !writes, "reject an empty but reserved seat");
         reserved = 0;
-        CHECK(press("Drive That Vehicle") && writes == 1 && lastVehicle == car && lastSeat == -1,
+        CHECK(press("Get in Driver Seat") && writes == 1 && lastVehicle == car && lastSeat == -1,
               "aim wins over the nearer vehicle and row 1 maps to driver");
-        CHECK(press("Drive That Vehicle") && writes == 1, "no cross-vehicle jump while seated");
+        CHECK(press("Get in Driver Seat") && writes == 1, "no cross-vehicle jump while seated");
         taken = 2;
         CHECK(press("Switch Seat") && shown("Seat 1 - Driver  [You]") && shown("Seat 2 - Front passenger  [Occupied]") &&
               shown("Seat 4 - Rear right") && !shown("Seat 5"), "four seats with current and occupied indicators");
@@ -122,18 +155,70 @@ static int run(const std::string& mode) {
         passengers = 1;
         refuse = true;
         auto before = g_notes.size();
-        CHECK(press("Drive That Vehicle") && lastVehicle == nearCar && writes == 6, "use a fresh camera hit");
+        CHECK(press("Get in Driver Seat") && lastVehicle == nearCar && writes == 6, "use a fresh camera hit");
         frames(85);
         CHECK(writes == 6 && notedSince("Could not confirm", before), "report a refused move without retrying");
         g_camPitch = 0; g_camYaw = 1;  // neither projected point is centered in this fixture
-        CHECK(press("Drive That Vehicle") && writes == 6, "ambiguous camera units never guess a vehicle");
+        CHECK(press("Get in Driver Seat") && writes == 6, "ambiguous camera units never guess a vehicle");
         const double logStart = g_simTime;
         aim = car;
-        CHECK(press("Drive That Vehicle") && writes == 7, "start one more request");
+        CHECK(press("Get in Driver Seat") && writes == 7, "start one more request");
         g_playerVeh = car;
         g_simRiderSeat = -1;
         frames(80);
         CHECK(writes == 7 && loggedSince("Now in seat 1", logStart), "delayed seating confirmed without a second write");
+        CHECK(!dotVisible(), "no dot in a vehicle");
+        g_playerVeh = 0;
+        refuse = false;
+        passengers = 3;
+        taken = 1;
+        reserved = 2;
+        driver = newEnt(0, mkey("player_jason"), 0, 0, 0, 0);
+        driven = car;
+        CHECK(press("Get in Passenger Seat") && writes == 8 && lastSeat == 1 && !moves && !exits,
+              "passenger entry skips the driver and a reserved seat");
+        CHECK(press("Switch Seat") && press("Next Available Seat") && lastSeat == 2 && writes == 9, "cycle after boarding");
+        back();
+        g_playerVeh = 0;
+        taken = 15;
+        CHECK(press("Get in Passenger Seat") && writes == 9 && !moves && !exits, "full vehicle refuses passenger entry");
+        taken = 3;
+        reserved = 0;
+        aim = driver;
+        CHECK(press("Get in Driver Seat") && moves == 1 && movedTo == 1 && !exits && writes == 10 &&
+              lastSeat == -1 && lastVehicle == car, "aim through window, move NPC into first free seat and take wheel");
+        g_playerVeh = 0;
+        taken = 15;
+        aim = car;
+        CHECK(press("Get in Driver Seat") && moves == 1 && exits == 1 && writes == 11 && lastSeat == -1,
+              "full vehicle clears NPC first, then seats player");
+        g_playerVeh = 0;
+        driven = car;
+        taken = 1;
+        refuseNpc = true;
+        CHECK(press("Get in Driver Seat") && writes == 11 && moves == 2, "wait for the NPC before seating player");
+        frames(65);
+        CHECK(exits == 2 && writes == 12, "refused relocation falls back to one exit");
+        g_playerVeh = 0;
+        driven = car;
+        taken = 15;
+        refuseExit = true;
+        press("Get in Driver Seat");
+        frames(110);
+        CHECK(exits == 3 && writes == 12, "failed exit never overwrites a driver");
+        otherPlayer = true;
+        CHECK(press("Get in Driver Seat") && exits == 3 && moves == 2 && writes == 12, "never move another player");
+        otherPlayer = false;
+        taken = 1;
+        press("Get in Driver Seat");
+        driver = newEnt(0, mkey("player_lucia"), 0, 0, 0, 0);
+        frames(75);
+        CHECK(exits == 3 && moves == 3 && writes == 12, "a replacement driver cancels the fallback");
+        taken = 0;
+        W[car].x = W[PLAYER].x + 4829.f;
+        CHECK(press("Get in Driver Seat") && press("Get in Passenger Seat") && writes == 12, "range cap applies to both actions");
+        W[car].x = W[PLAYER].x + 4827.f;
+        CHECK(press("Get in Passenger Seat") && writes == 13 && lastSeat == 0, "a loaded target just inside the cap");
         CHECK(!badQueries, "no out-of-range seat queries (%d)", badQueries);
     }
     for (auto& [name, pair] : g_argMismatch) printf("%s pushed %d cells, expected %d\n", name.c_str(), pair.first, pair.second);
