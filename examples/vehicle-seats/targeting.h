@@ -95,7 +95,7 @@ struct TargetInfo {
     float distanceM = -1;
 };
 
-inline Vehicle nearest(Ped p, Band band, TargetInfo& info) {
+inline Vehicle nearest(Ped p, Band band, TargetInfo& info, Vehicle source) {
     const Vector3 origin = pos(p);
     Candidates candidates;
     candidates.collect(p, band.high > 100);
@@ -104,6 +104,7 @@ inline Vehicle nearest(Ped p, Band band, TargetInfo& info) {
     Vehicle result{};
     for (int i = 0; i < candidates.count; ++i) {
         const Vehicle v = candidates.items[i];
+        if (v == source) continue;
         const float d = distance(origin, pos(v));
         if (band.contains(d) && (!result.valid() || d < info.distanceM)) {
             result = v;
@@ -124,7 +125,7 @@ inline bool projectPoint(Vector3 point, float& x, float& y) {
 
 // Beyond the short-range probe, distant traffic can be visible without a
 // collision hit. Only consider a vehicle under the dot with clear sight.
-inline Vehicle underDot(Ped p, Band band, TargetInfo& info) {
+inline Vehicle underDot(Ped p, Band band, TargetInfo& info, Vehicle source) {
     if (band.high <= 100 || !nativeExists(0xD2DC5E5303200848ull)) return {};
     Candidates candidates;
     candidates.collect(p, true);
@@ -134,6 +135,7 @@ inline Vehicle underDot(Ped p, Band band, TargetInfo& info) {
     float best = 1.f;
     for (int i = 0; i < candidates.count; ++i) {
         const Vehicle v = candidates.items[i];
+        if (v == source) continue;
         const Vector3 center = pos(v);
         const float d = distance(origin, center);
         float x, y;

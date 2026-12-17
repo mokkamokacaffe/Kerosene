@@ -14,6 +14,9 @@ static bool bench, autoShuffle, noRailCount, reservedRail;
 static int shifts, railSeats = 4, stops;
 static bool useScenario, clearSight, obstructed;
 static uint64_t scenarioOwner, screenTarget, relay;
+static bool findPoint, refuseWarp, refuseBench;
+static int benchTasks, swaps, warps, modelSeats;
+static uint64_t benchUser, pointType = 0x4AC78505;
 
 bool guarded(uint64_t ped) { return g_pflags[std::make_pair(ped, 51)]; }
 
@@ -23,9 +26,23 @@ bool native(const std::string& n) {
     else if (n == "_IS_PED_ON_TRANSPORT_ENTITY") g_ret[0] = bench && c[0] == PLAYER && c[2] == train;
     else if (n == "_GET_PED_IN_TRANSPORT_SEAT") retEnt(bench && c[0] == train && int(c[2]) == 0 ? PLAYER : 0);
     else if (n == "_IS_TRANSPORT_SEAT_OCCUPIED") g_ret[0] = reservedRail && int(c[2]) == 0;
-    else if (n == "GET_VEHICLE_MODEL_NUMBER_OF_SEATS") g_ret[0] = railSeats;
+    else if (n == "GET_VEHICLE_MODEL_NUMBER_OF_SEATS") g_ret[0] = train ? railSeats : (modelSeats ? modelSeats : passengers + 1);
+    else if (n == "FIND_SCENARIO_OF_TYPE_HASH") retEnt(findPoint && c[2] == 0x4AC78505 ? 0x4444 : 0);
+    else if (g_nid == 0x5197855056DBAF4Aull) g_ret[0] = pointType;
+    else if (g_nid == 0xAC964F1DA459A66Aull) retEnt(benchUser);
+    else if (n == "GET_ENTITY_ATTACHED_TO" && c[0] == PLAYER) retEnt(useScenario ? scenarioOwner : 0);
+    else if (n == "TASK_USE_SCENARIO_POINT") {
+        ++benchTasks;
+        if (c[0] != PLAYER || c[2] != 0x4444 || c[6] != 1 || benchUser || scenarioOwner != train) ++badQueries;
+        if (!refuseBench) { useScenario = true; benchUser = PLAYER; }
+    }
+    else if (g_nid == 0x44C88ED01F49E127ull) {
+        ++swaps;
+        if (c[0] != PLAYER) ++badQueries;
+        else if (!refuseWarp) g_playerVeh = 0;
+    }
     else if (n == "IS_PED_USING_ANY_SCENARIO" || n == "PED_HAS_USE_SCENARIO_TASK") g_ret[0] = useScenario;
-    else if (n == "_GET_SCENARIO_POINT_TYPE_PED_IS_USING") g_ret[0] = 123;
+    else if (n == "_GET_SCENARIO_POINT_TYPE_PED_IS_USING") g_ret[0] = pointType;
     else if (n == "_GET_SCENARIO_POINT_PED_IS_USING") retEnt(useScenario ? 0x4444 : 0);
     else if (n == "DOES_SCENARIO_POINT_EXIST") g_ret[0] = c[0] == 0x4444;
     else if (n == "_GET_SCENARIO_POINT_ENTITY") retEnt(scenarioOwner);
@@ -83,7 +100,8 @@ bool native(const std::string& n) {
         if (n == "GET_PED_IN_VEHICLE_SEAT") retEnt(mine ? PLAYER : (taken & bit) ?
             (original ? driver : 0xABC) : 0);
         else g_ret[0] = !mine && !((taken | reserved) & bit);
-    } else if (n == "SET_PED_INTO_VEHICLE") {
+    } else if (n == "SET_PED_INTO_VEHICLE" || n == "TASK_WARP_PED_INTO_VEHICLE") {
+        if (n == "TASK_WARP_PED_INTO_VEHICLE") ++warps;
         if (driver && c[0] == driver) {
             ++moves;
             movedTo = int(c[4]);
@@ -173,7 +191,7 @@ static int run(const std::string& mode) {
         reserved = 0;
         CHECK(press("Get in Driver Seat") && writes == 1 && lastVehicle == car && lastSeat == -1,
               "aim wins over the nearer vehicle and row 1 maps to driver");
-        CHECK(press("Get in Driver Seat") && writes == 1, "no cross-vehicle jump while seated");
+        CHECK(press("Get in Driver Seat") && writes == 1, "cannot board the current vehicle through targeting");
         taken = 2;
         CHECK(press("Switch Seat") && shown("Seat 1 - Driver  [You]") && shown("Seat 2 - Front passenger  [Occupied]") &&
               shown("Seat 4 - Rear right") && !shown("Seat 5"), "four seats with current and occupied indicators");
@@ -225,7 +243,7 @@ static int run(const std::string& mode) {
         g_simRiderSeat = -1;
         frames(80);
         CHECK(writes == 7 && loggedSince("Now in seat 1", logStart), "delayed seating confirmed without a second write");
-        CHECK(!overlay("101015ef"), "no dot in a vehicle");
+        CHECK(overlay("101015ef"), "targeting stays active for hops while seated");
         g_playerVeh = 0;
         refuse = false;
         passengers = 3;
@@ -414,7 +432,7 @@ static int run(const std::string& mode) {
         scenarioOwner = train;
         frames(60);
         CHECK(press("Log Seat Marker") && loggedSince("point=1 ownerIsCar=1", 0), "capture the actual scenario owner");
-        CHECK(press("Switch Seat") && shown("Rail transport - no passenger slots") && !shown("Seat 2"),
+        CHECK(press("Switch Seat") && shown("Rail transport - bench") && !shown("Seat 2"),
               "identify activity on the carriage without fabricating a seat");
         back();
         useScenario = false;
@@ -466,6 +484,112 @@ static int run(const std::string& mode) {
         press("Get in Driver Seat");
         frames(115);
         CHECK(shifts == 2 && std::fabs(shiftX - 3.f) < 0.01f && writes == 13, "right platform moves NPC in opposite direction");
+        // A manual bench has a point on the carriage but no passenger index.
+        g_playerVeh = 0;
+        taken = 1;
+        driven = car;
+        useScenario = true;
+        scenarioOwner = car;
+        frames(50);
+        CHECK(press("Switch Seat") && shown("Seat 1 - Driver  [Occupied]"), "show occupied cab from the bench");
+        speed = 5.f;
+        CHECK(press("Seat 1") && exits == 3 && !g_playerVeh, "keep a moving train driver at the controls");
+        speed = 0;
+        press("Seat 1"); frames(120);
+        CHECK(g_playerVeh == car && g_simRiderSeat == -1 && shifts == 3, "allow a stopped cab handoff from the bench");
+        back();
+        useScenario = false;
+        g_playerVeh = 0;
+        findPoint = true;
+        scenarioOwner = nearCar;
+        frames(45);
+        CHECK(press("Get in Passenger Seat") && !benchTasks, "reject a point on the next carriage");
+        scenarioOwner = car;
+        pointType = 1;
+        CHECK(press("Get in Passenger Seat") && !benchTasks, "reject an unrelated interaction on the train");
+        pointType = 0x4AC78505;
+        benchUser = driver;
+        CHECK(press("Get in Passenger Seat") && !benchTasks, "leave an occupied bench alone");
+        benchUser = 0;
+        CHECK(press("Get in Passenger Seat") && benchTasks == 1 && loggedSince("BENCH confirmed", 0) &&
+              !g_playerVeh, "verify the observed carriage point and attachment independently of car seats");
+        useScenario = false;
+        benchUser = 0;
+        refuseBench = true;
+        frames(40);
+        press("Get in Passenger Seat"); frames(250);
+        CHECK(benchTasks == 2 && loggedSince("BENCH unconfirmed", 0), "refused bench times out without a repeated request");
+        train = 0;
+        scenarioOwner = 0;
+        taken = 0;
+        passengers = 1;
+        aim = car;
+        g_playerVeh = nearCar;
+        g_simRiderSeat = -1;
+        frames(48);
+        CHECK(press("Get in Passenger Seat") && g_playerVeh == car && g_simRiderSeat == 0, "hop to another passenger seat");
+        aim = nearCar;
+        frames(26);
+        CHECK(press("Get in Driver Seat") && g_playerVeh == nearCar && g_simRiderSeat == -1, "hop directly to another driver seat");
+        aim = car;
+        driven = car;
+        npcSeat = -1;
+        taken = 1;
+        frames(26);
+        CHECK(press("Get in Driver Seat") && g_playerVeh == car && npcSeat == 0 && g_simRiderSeat == -1,
+              "relocate the same NPC before leaving the source vehicle");
+        g_simRiderSeat = 0;
+        taken = 1; npcSeat = -1;
+        frames(35);
+        CHECK(press("Switch Seat") && press("Seat 1") && !swaps && g_simRiderSeat == 0,
+              "full cockpit asks for a second selection");
+        refuseWarp = true;
+        CHECK(press("Seat 1") && swaps == 1 && g_simRiderSeat == 0 && npcSeat == -1, "refused release never moves the pilot");
+        refuseWarp = false;
+        refuseNpc = true;
+        CHECK(press("Seat 1") && press("Seat 1") && swaps == 2 && g_playerVeh == car && g_simRiderSeat == 0 &&
+              npcSeat == -1, "restore original passenger on refused pilot relocation");
+        refuseNpc = false;
+        CHECK(press("Seat 1") && press("Seat 1") && swaps == 3 && g_playerVeh == car && g_simRiderSeat == -1 &&
+              npcSeat == 0 && !guarded(driver), "full cockpit swaps the two occupants with no NPC exit");
+        passengers = 3;
+        npcSeat = -1;
+        g_simRiderSeat = 0;
+        taken = 1;
+        frames(23);
+        CHECK(press("Seat 1") && g_simRiderSeat == -1 && npcSeat == 1 && swaps == 3,
+              "an extra seat avoids the full swap");
+        taken = 0; driven = 0;
+        modelSeats = 3;
+        CHECK(press("Seat 2") && g_simRiderSeat == 0, "select an ordinary passenger position");
+        g_pflags[std::make_pair(PLAYER, 51)] = false;
+        frames(24);
+        CHECK(guarded(PLAYER), "rearm a cleared passenger flag while still in position");
+        const auto priorWarps = warps;
+        CHECK(press("Seat 4") && warps > priorWarps && g_simRiderSeat == 2, "use the separate task for an extra position");
+        for (int i = 0; i < 3; ++i) { g_simRiderSeat = -1; frames(20); }
+        CHECK(g_simRiderSeat == 0, "repeated exterior shuffle returns to the previous passenger position");
+        driven = car; taken = 1; npcSeat = -1;
+        const auto priorWrites = writes;
+        CHECK(press("Seat 4") && writes == priorWrites && g_simRiderSeat == 0, "protect driver from an unstable position");
+        modelSeats = 12;
+        frames(24);
+        CHECK(!shown("Seat 5"), "a model-only capacity cannot invent additional live seats");
+        W[car].model = 0xAFB9906D03F76A66ull;
+        passengers = 5;
+        modelSeats = 6;
+        frames(24);
+        CHECK(shown("Seat 5 - Unstable") && press("Seat 5") && writes == priorWrites,
+              "protect driver at the recorded six-position minivan hold");
+        W[car].model = 0x2F81C06CC0A606B0ull;
+        passengers = 4;
+        modelSeats = 5;
+        frames(24);
+        CHECK(shown("Seat 4 - Unstable") && press("Seat 4") && writes == priorWrites,
+              "protect driver at the recorded five-position hold");
+        passengers = 16;
+        frames(25);
+        CHECK(!shown("Seat 1") && shown("Seat count unavailable"), "reject beyond the 16-position script bound");
         CHECK(!badQueries, "no out-of-range seat queries (%d)", badQueries);
     }
     for (auto& [name, pair] : g_argMismatch) printf("%s pushed %d cells, expected %d\n", name.c_str(), pair.first, pair.second);

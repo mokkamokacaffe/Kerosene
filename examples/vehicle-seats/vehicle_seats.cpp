@@ -17,12 +17,14 @@ double previewIn, scanIn;
 bool pageVisible;
 unsigned marker;
 
-constexpr int maxSeats = 64;  // bound the menu and reject implausible native results before adding one
+// The game build's seat lookup supports script indices -1 through 14.
+constexpr int maxSeats = 16;
 enum class State { Hidden, Free, Occupied, Current };
 struct Row {
     int index;
     KeroItem item;
     State state;
+    bool uncertain = false;
 };
 struct Ride {
     Ped player;
@@ -33,6 +35,7 @@ struct Handoff {
     Ride ride;
     Ped driver;
     unsigned id = 0;
+    Vehicle source{};
     double remaining = 0;
     bool shifted = false;
     int passenger = -1; // menu index, or -1 for the explicitly requested rail exit
@@ -49,6 +52,7 @@ const KeroseneApiV1* host;
 Row rows[maxSeats];
 KeroItem nextButton, message, stopButton;
 railtest::Sample motion;
+railtest::Boarding boarding;
 bool showStop;
 KeroMenu seats;
 int allocated;
@@ -60,6 +64,9 @@ struct Passenger {
     int corrections = 0;
     double checkIn = 0;
     int missing = 0;
+    int previous = -1;
+    Ped driver{};
+    int rearms = 0;
 };
 Passenger passengerHold;
 Handoff handoff;
@@ -143,10 +150,11 @@ bool centered(Vector3 point) {
         && std::fabs(x[0] - 0.5f) < 0.005f && std::fabs(y[0] - 0.5f) < 0.005f;
 }
 
-Entity underCrosshair(Ped p, float rangeMeters) {
+Entity underCrosshair(Ped p, float rangeMeters, Vehicle source) {
     // A positive free-aim hit on a person or object also ends the search. Never pick a nearby car.
     Entity e{};
-    if (freeAim && PLAYER::GET_ENTITY_PLAYER_IS_FREE_AIMING_AT(PLAYER::GET_PLAYER_INDEX(), reinterpret_cast<Any>(&e)) && e.valid()) {
+    if (freeAim && PLAYER::GET_ENTITY_PLAYER_IS_FREE_AIMING_AT(PLAYER::GET_PLAYER_INDEX(), reinterpret_cast<Any>(&e)) &&
+        e.valid()) {
         targetInfo.source = "free-aim";
         return e;
     }
@@ -168,7 +176,7 @@ Entity underCrosshair(Ped p, float rangeMeters) {
     for (const Band& segment : bands) {
         if (segment.high > rangeMeters) break;
         const Vector3 to = ahead(from, r, unit, segment.high);
-        const int h = SHAPETEST::START_EXPENSIVE_SYNCHRONOUS_SHAPE_TEST_LOS_PROBE(start, to, -1, p, 7);
+        const int h = SHAPETEST::START_EXPENSIVE_SYNCHRONOUS_SHAPE_TEST_LOS_PROBE(start, to, -1, source.valid() ? source : p, 7);
         alignas(16) uint64_t hit[2]{}, end[2]{}, normal[2]{}, entity[2]{};
         const auto status = vh::invoke<uint32_t>(0xAEF704E212175383ull, h, hit, end, normal, entity, FALSE);
         if (status != 2) { targetInfo.source = "probe-incomplete"; return {}; }
@@ -179,13 +187,19 @@ Entity underCrosshair(Ped p, float rangeMeters) {
         start = to;
     }
     targetInfo.source = "clear-ray";
-    return project ? underDot(p, range(), targetInfo) : Vehicle{};
+    return project ? underDot(p, range(), targetInfo, source) : Vehicle{};
+}
+
+int modelCount(Vehicle v) {
+    const uint64_t key = model(v);
+    return key && nativeExists(0x00C5E83C65A878C9ull) ?
+        vh::invoke<int>(0x00C5E83C65A878C9ull, key) : -1;
 }
 
 int capacity(Vehicle v) {
     const int n = VEHICLE::GET_VEHICLE_MAX_NUMBER_OF_PASSENGERS(v);
-    if (n <= 0 && rail(v) && nativeExists(0x00C5E83C65A878C9ull)) {
-        const int seats = vh::invoke<int>(0x00C5E83C65A878C9ull, model(v));
+    if (n <= 0 && rail(v)) {
+        const int seats = modelCount(v);
         if (seats > 0 && seats <= maxSeats) return seats;
     }
     return n >= 0 && n < maxSeats ? n + 1 : 0;
@@ -248,9 +262,32 @@ State stateOf(const Ride& r, int index) {
     return State::Free;
 }
 
+// The game exposes exterior holds in the same numbered list as seats. There
+// is no reliable seat-kind field. Remember positions that actually shuffled
+// on this vehicle, and keep them out of automatic assignment.
+struct Unstable {
+    Vehicle vehicle;
+    unsigned mask = 0;
+};
+Unstable unstable;
+
+bool risky(const Ride& r, int index) {
+    if (index <= 0 || index >= r.count) return false;
+    if (unstable.vehicle == r.vehicle && (unstable.mask & (1u << index))) return true;
+    // Two model/position pairs with delayed shuffles in the 1.0.2.1 playtest.
+    const auto key = model(r.vehicle);
+    if ((key == 0x2F81C06CC0A606B0ull && index == 3) ||
+        (key == 0xAFB9906D03F76A66ull && index == 4)) return true;
+    const int count = modelCount(r.vehicle);
+    return count > 0 && index >= count;
+}
+
+int firstPassenger(const Ride& r);
+void move(const Ride& ride, int index);
+
 void watchPassenger(double dt) {
     auto& hold = passengerHold;
-    if (!hold.ride.vehicle.valid() || pending.vehicle.valid()) return;
+    if (!hold.ride.vehicle.valid() || pending.vehicle.valid() || handoff.driver.valid() || boarding.point.valid()) return;
     hold.checkIn -= dt;
     if (hold.checkIn > 0) return;
     hold.checkIn = 0.15;
@@ -261,6 +298,11 @@ void watchPassenger(double dt) {
     if (current.valid() && current != r.vehicle) return releasePassenger();
     if (current == r.vehicle && occupantOf(r.vehicle, hold.seat) == r.player) {
         hold.missing = 0;
+        if (playerGuard.changed == r.player && hold.rearms < 3 &&
+            !PED::GET_PED_CONFIG_FLAG(r.player, ShuffleGuard::flag)) {
+            ++hold.rearms;
+            trace(playerGuard.enable(r.player) ? "SEAT HOLD rearmed flag51" : "SEAT HOLD rearm refused");
+        }
         return;
     }
     // Seat transitions can temporarily report no vehicle or a reserved destination.
@@ -270,15 +312,29 @@ void watchPassenger(double dt) {
         if (++hold.missing >= 4) releasePassenger();
         return;
     }
-    if (hold.corrections >= 2) {
+    if (hold.corrections >= 2 || hold.driver.valid()) {
+        if (unstable.vehicle != r.vehicle) unstable = {r.vehicle};
+        unstable.mask |= 1u << (hold.seat + 1);
+        const Ride ride = r;
+        int fallback = hold.previous;
+        if (fallback <= 0 || fallback >= r.count || risky(r, fallback) || stateOf(r, fallback) != State::Free)
+            fallback = hold.driver.valid() ? firstPassenger(r) : -1;
+        const bool wasOccupied = hold.driver.valid();
         releasePassenger();
+        if (fallback > 0) {
+            report(wasOccupied ? "Driver changed. Trying a different passenger seat." :
+                                 "Position rejected. Returning to a passenger seat.");
+            return move(ride, fallback);
+        }
         return report("Game keeps moving you. Passenger hold released.");
     }
     ++hold.corrections;
     hold.missing = 0;
     trace(playerGuard.enable(r.player) ? "SEAT SHUFFLE correction flag51=1" : "SEAT SHUFFLE correction flag51=0");
     pending = {r.player, r.vehicle, hold.seat, 1.0};
-    PED::SET_PED_INTO_VEHICLE(r.player, r.vehicle, hold.seat);
+    if (nativeExists(0xEE3A097B6582F6EBull))
+        TASK::TASK_WARP_PED_INTO_VEHICLE(r.player, r.vehicle, hold.seat);
+    else PED::SET_PED_INTO_VEHICLE(r.player, r.vehicle, hold.seat);
 }
 
 void verifyMove(double dt) {
@@ -312,21 +368,30 @@ void move(const Ride& ride, int index) {
     if (pending.vehicle.valid()) return;
     if (stateOf(ride, index) != State::Free) return report("That seat is unavailable");
     if (index > 0) {
+        const Ped driver = occupantOf(ride.vehicle, -1);
+        if (driver.valid() && driver != ride.player && risky(ride, index))
+            return report("Unstable position. Keeping the driver in place.");
         passengerHold = {ride, index - 1};
+        if (driver != ride.player) passengerHold.driver = driver;
+        for (int i = 1; i < ride.count; ++i)
+            if (occupantOf(ride.vehicle, i - 1) == ride.player) { passengerHold.previous = i; break; }
         trace(playerGuard.enable(ride.player) ? "SEAT PASSENGER flag51=1" : "SEAT PASSENGER flag51 unavailable");
     } else releasePassenger();
     pending = {ride.player, ride.vehicle, index - 1, 1.0};
-    PED::SET_PED_INTO_VEHICLE(ride.player, ride.vehicle, index - 1);
+    if (index > 0 && risky(ride, index) && nativeExists(0xEE3A097B6582F6EBull))
+        TASK::TASK_WARP_PED_INTO_VEHICLE(ride.player, ride.vehicle, index - 1);
+    else PED::SET_PED_INTO_VEHICLE(ride.player, ride.vehicle, index - 1);
     verifyMove(0);
 }
 
-Vehicle target(Ped p) {
+Vehicle target(Ped p, Vehicle source = {}) {
     targetInfo = {};
     const Band band = range();
-    if (snap) return nearest(p, band, targetInfo);
-    Entity v = underCrosshair(p, band.high);
+    if (snap) return nearest(p, band, targetInfo, source);
+    Entity v = underCrosshair(p, band.high, source);
     if (exists(v) && v != p && nativeExists(0xD225B15A307E896Eull) && ENTITY::IS_ENTITY_A_PED(v))
         v = PED::GET_VEHICLE_PED_IS_USING(v, FALSE);
+    if (source.valid() && v == source) { targetInfo.source = "current-ride"; return {}; }
     if (!liveVehicle(v)) return {};
     targetInfo.distanceM = distance(pos(p), pos(v));
     if (band.contains(targetInfo.distanceM)) return v;
@@ -355,9 +420,9 @@ void logState(const char* stage, Ped p, Vehicle v, unsigned id) {
         const int seated = nativeExists(0x86DCF03D57F755E2ull) ? int(PED::IS_PED_SITTING_IN_VEHICLE(p,v) != FALSE) : -1;
         const int transport = nativeExists(0x1231FF17EA610A49ull) ? int(AITRANSPORT::_IS_PED_ON_TRANSPORT_ENTITY(p,v) != FALSE) : -1;
         std::snprintf(line, sizeof line,
-            "SEAT #%u %s model=%016llX rail=%d normal=%d aboard=%d sitting=%d transport=%d rawPassengers=%d total=%d seat=%d driver=%s free=%d dist=%.2fm",
+            "SEAT #%u %s model=%016llX rail=%d normal=%d aboard=%d sitting=%d transport=%d rawPassengers=%d total=%d modelSeats=%d seat=%d driver=%s free=%d dist=%.2fm",
             id, stage, static_cast<unsigned long long>(model(v)), int(rail(v)),
-            int(PED::GET_VEHICLE_PED_IS_USING(p, FALSE) == v), int(seated > 0 || transport > 0), seated, transport, raw, capacity(v), seat,
+            int(PED::GET_VEHICLE_PED_IS_USING(p, FALSE) == v), int(seated > 0 || transport > 0), seated, transport, raw, capacity(v), modelCount(v), seat,
             driver == p ? "self" : driver.valid() ? "other" : "none", int(VEHICLE::IS_VEHICLE_SEAT_FREE(v, -1)),
             distance(pos(p), pos(v)));
     }
@@ -373,6 +438,12 @@ void logActivity(Ped p, Vehicle v) {
         "SEAT #%u ACTIVITY scenario=%d task=%d type=%08X point=%d ownerIsCar=%d attachedToCar=%d",
         marker, a.active, a.task, a.type, int(a.point), int(train && a.owner == v), int(train && attached == v));
     trace(line);
+    if (train && a.point && a.owner == v && railtest::canBoard()) {
+        std::snprintf(line, sizeof line, "SEAT #%u BENCH pointType=%08X userIsPlayer=%d", marker,
+            vh::invoke<uint32_t>(railtest::pointType, a.handle),
+            int(vh::invoke<Entity>(railtest::pointUser, a.handle) == p));
+        trace(line);
+    }
     if (train && nativeExists(0xD3651963B68394E5ull)) {
         const Vector3 local = ENTITY::GET_OFFSET_FROM_ENTITY_GIVEN_WORLD_COORDS(v, pos(p));
         std::snprintf(line, sizeof line, "SEAT #%u RAIL relative=%.2f,%.2f,%.2f",
@@ -458,7 +529,7 @@ void KEROSENE_CALL mark(void*) {
 
 int firstPassenger(const Ride& r) {
     for (int i = 1; i < r.count; ++i)
-        if (stateOf(r, i) == State::Free) return i;
+        if (stateOf(r, i) == State::Free && !risky(r, i)) return i;
     return -1;
 }
 
@@ -524,7 +595,7 @@ void checkDriver(double dt) {
 bool relocateDriver(int first) {
     const Ride& r = handoff.ride;
     for (int index = first; index < r.count; ++index) {
-        if (stateOf(r, index) != State::Free) continue;
+        if (stateOf(r, index) != State::Free || risky(r, index)) continue;
         handoff.passenger = index;
         handoff.remaining = 1.5;
         handoff.confirmed = false;
@@ -542,7 +613,9 @@ void advanceHandoff(double dt) {
     if (!handoff.driver.valid()) return;
     const Ride r = handoff.ride;
     if (PLAYER::PLAYER_PED_ID() != r.player || !alive(r.player) || !alive(r.vehicle) ||
-        exists(rideOf(r.player)) || !range().contains(distance(pos(r.player), pos(r.vehicle))) ||
+        rideOf(r.player) != handoff.source || (handoff.source.valid() &&
+        (!liveVehicle(handoff.source) || exiting(r.player, handoff.source))) ||
+        (handoff.source != r.vehicle && !range().contains(distance(pos(r.player), pos(r.vehicle)))) ||
         capacity(r.vehicle) != r.count || (rail(r.vehicle) && !stopped(r.vehicle)))
         return cancelHandoff("Driver change cancelled. Player or vehicle changed.");
     const Ped occupant = occupantOf(r.vehicle, -1);
@@ -583,13 +656,116 @@ void advanceHandoff(double dt) {
     cancelHandoff("The driver seat did not become free");
 }
 
+// A two-place aircraft has no spare seat. A full swap is experimental. Ask
+// twice, keep the NPC on board, and never yield while the player is unseated.
+struct Swap {
+    Vehicle v;
+    Ped p, driver;
+    int slot = 0;
+    double seconds = 0;
+};
+Swap swapRequest;
+
+void fullSwap(Ride r, Ped driver, int slot) {
+    const Vehicle v = r.vehicle;
+    const Ped p = r.player;
+    if (!nativeExists(0x44C88ED01F49E127ull) || PED::GET_VEHICLE_PED_IS_USING(p, FALSE) != v ||
+        slot <= 0 || slot >= r.count || occupantOf(v, slot - 1) != p || exiting(p, v))
+        return report("Cannot confirm your passenger slot for a swap");
+    if (swapRequest.v != v || swapRequest.p != p || swapRequest.driver != driver ||
+        swapRequest.slot != slot || swapRequest.seconds <= 0) {
+        swapRequest = {v, p, driver, slot, 5.0};
+        return report("Full swap briefly unseats you. Select Seat 1 again within 5s to try.");
+    }
+    swapRequest = {};
+    if (!driverGuard.enable(driver)) return cancelHandoff("Cannot protect the driver during the swap");
+    playerGuard.enable(p);
+    trace("SEAT SWAP trying same-frame exchange");
+    PED::_WARP_PED_OUT_OF_VEHICLE(p);
+    if (stateOf(r, slot) == State::Free && occupantOf(v, -1) == driver && npc(driver))
+        PED::SET_PED_INTO_VEHICLE(driver, v, slot - 1);
+    if (occupantOf(v, slot - 1) == driver && stateOf(r, 0) == State::Free)
+        PED::SET_PED_INTO_VEHICLE(p, v, -1);
+    if (occupantOf(v, -1) == p && occupantOf(v, slot - 1) == driver) {
+        driverCheck = {v, driver, slot, marker, 2.0};
+        releaseDriver();
+        releasePassenger();
+        refreshIn = 0;
+        return report("Swapped seats with the driver");
+    }
+    // Restore only vacancies. A newly arrived occupant always takes precedence.
+    if (stateOf(r, 0) == State::Free && occupantOf(v, slot - 1) == driver && npc(driver))
+        PED::SET_PED_INTO_VEHICLE(driver, v, -1);
+    if (stateOf(r, slot) == State::Free && occupantOf(v, -1) != p &&
+        !PED::GET_VEHICLE_PED_IS_USING(p, FALSE).valid())
+        PED::SET_PED_INTO_VEHICLE(p, v, slot - 1);
+    const bool restored = occupantOf(v, slot - 1) == p && occupantOf(v, -1) == driver;
+    if (!restored || !passengerHold.ride.vehicle.valid()) releasePassenger();
+    refreshIn = 0;
+    cancelHandoff(restored ? "Swap refused. Seats unchanged." : "Swap incomplete. Check both occupants.");
+}
+
+void takeWheel(const Ride& ride, Vehicle source, int current = -1) {
+    const Vehicle v = ride.vehicle;
+    if (rail(v) && !stopped(v)) return report("Wait for the train to stop");
+    const Ped driver = occupantOf(v, -1);
+    if (!driver.valid()) return move(ride, 0);
+    if (driver == ride.player || !npc(driver) || !driving(driver, v))
+        return report("Cannot move this driver");
+    handoff = {ride, driver, marker, source};
+    if (relocateDriver(1)) return;
+    if (source == v && current > 0 && !risky(ride, current)) {
+        handoff = {};
+        return fullSwap(ride, driver, current);
+    }
+    if (metroSide && rail(v) && ride.count == 1) return clearRailDriver();
+    cancelHandoff(rail(v) && ride.count == 1 ? "Choose a clear platform side in Rail Driver Exit" :
+                  "No free passenger seat for the driver. Entry cancelled.");
+}
+
+void boardBench(Ped p, Vehicle v) {
+    if (!railtest::canBoard()) return report("Bench lookup unavailable. Board manually.");
+    if (!stopped(v)) return report("Wait for the train to stop");
+    const Entity point = railtest::findBench(v);
+    if (!railtest::freeBench(point, v)) {
+        trace("SEAT BENCH no verified free point");
+        return report("No free bench identified on this carriage. Board manually.");
+    }
+    boarding = {p, v, point, marker, 4.0};
+    trace("SEAT BENCH requesting existing carriage point");
+    TASK::TASK_USE_SCENARIO_POINT(p, point, 0, -1, TRUE, FALSE, 0, FALSE, -1.f, FALSE, FALSE);
+}
+
+void verifyBench(double dt) {
+    if (!boarding.point.valid()) return;
+    boarding.remaining -= dt;
+    const auto b = boarding;
+    const bool valid = PLAYER::PLAYER_PED_ID() == b.player && alive(b.player) && liveVehicle(b.vehicle) &&
+        TASK::DOES_SCENARIO_POINT_EXIST(b.point) && TASK::_GET_SCENARIO_POINT_ENTITY(b.point) == b.vehicle;
+    const auto a = valid ? railtest::activity(b.player) : railtest::Activity{};
+    const bool seated = valid && a.active == 1 && a.type == railtest::benchType &&
+        a.handle == b.point && a.owner == b.vehicle && ENTITY::GET_ENTITY_ATTACHED_TO(b.player) == b.vehicle;
+    if (!seated && valid && b.remaining > 0) return;
+    boarding = {};
+    if (seated) {
+        releasePassenger();
+        railRide = b.vehicle;
+        refreshIn = 0;
+    }
+    char line[80];
+    std::snprintf(line, sizeof line, "SEAT #%u BENCH %s", b.id, seated ? "confirmed" : "unconfirmed");
+    trace(line);
+    report(seated ? "Seated on the metro bench" : "Bench unconfirmed. Try boarding manually.");
+}
+
 void enter(bool passenger) {
     const Ped p = PLAYER::PLAYER_PED_ID();
-    if (!alive(p) || pending.vehicle.valid() || handoff.driver.valid()) return;
+    if (!alive(p) || pending.vehicle.valid() || handoff.driver.valid() || boarding.point.valid()) return;
     if (!nativeExists(0x6C660BB25792A0F9ull)) return report("Targeting unavailable");
-    if (exists(rideOf(p, true))) return report("Exit first or use Switch Seat");
+    const Vehicle source = rideOf(p, true);
+    if (source.valid() && (!liveVehicle(source) || exiting(p, source))) return report("Wait for the current move to finish");
     ++marker;
-    const Vehicle v = target(p);
+    const Vehicle v = target(p, source);
     if (!v.valid()) {
         logTarget("MISS");
         return report(snap ? "No loaded vehicle in range" : "No vehicle under the dot in range");
@@ -602,24 +778,13 @@ void enter(bool passenger) {
     if (passenger) {
         if (rail(v) && ride.count == 1) {
             logActivity(p, v);
-            return report("No passenger slots. Board manually and log the bench.");
+            return boardBench(p, v);
         }
         const int seat = firstPassenger(ride);
         if (seat < 0) return report("No free passenger seat");
         return move(ride, seat);
     }
-    if (rail(v) && !stopped(v)) return report("Wait for the train to stop");
-    const Ped driver = occupantOf(v, -1);
-    if (!driver.valid()) return move(ride, 0);
-    if (driver == p || !npc(driver) || !driving(driver, v))
-        return report("Cannot move this driver");
-    handoff = {ride, driver, marker};
-    if (relocateDriver(1)) return;
-    // No ejection fallback for ordinary vehicles. Preserve the tested, opt-in
-    // platform exit only for a stationary train with no passenger slots.
-    if (metroSide && rail(v) && ride.count == 1) return clearRailDriver();
-    cancelHandoff(rail(v) && ride.count == 1 ? "Choose a clear platform side in Rail Driver Exit" :
-                  "No free passenger seat for the driver. Entry cancelled.");
+    takeWheel(ride, source);
 }
 
 void KEROSENE_CALL drive(void*) { enter(false); }
@@ -637,7 +802,7 @@ void KEROSENE_CALL setRange(void*, int32_t value) {
 }
 void KEROSENE_CALL setBands(void*, int32_t value) { exactBands = value != 0; resetTarget(); }
 void KEROSENE_CALL setSide(void*, int32_t value) { metroSide = value; resetTarget(); }
-void stopHolding() { releasePassenger(); releaseDriver(); }
+void stopHolding() { swapRequest = {}; boarding = {}; releasePassenger(); releaseDriver(); }
 void KEROSENE_CALL release(void*) { stopHolding(); report("Seat hold released"); }
 void KEROSENE_CALL effectsOff(void*, const KeroEventV1*) {
     stopHolding();
@@ -650,10 +815,6 @@ void KEROSENE_CALL effectsOff(void*, const KeroEventV1*) {
 void KEROSENE_CALL aimDot(void*, char* out, uint32_t size) {
     const uint32_t state = host->get_state(host->context);
     if (!(state & KEROSENE_STATE_MENU_OPEN) || (state & KEROSENE_STATE_CLEAN_MODE)) return;
-    if (liveVehicle(displayed.vehicle)) {
-        std::snprintf(out, size, "%s", rail(displayed.vehicle) ? "Rail" : "Seated");
-        return;
-    }
     pageVisible = true;
     if (!snap) {
         drawRect(0.4975f, 0.4955f, 0.005f, 0.009f, 0x101015EFu);
@@ -668,7 +829,7 @@ void KEROSENE_CALL aimDot(void*, char* out, uint32_t size) {
 }
 
 void KEROSENE_CALL switchSeat(void* user) {
-    if (handoff.driver.valid()) return;
+    if (handoff.driver.valid() || pending.vehicle.valid() || boarding.point.valid()) return;
     const Ride r = currentRide();
     if (!r.count || r.player != displayed.player || r.vehicle != displayed.vehicle || r.count != displayed.count)
         return report("Vehicle changed. Check the seat list.");
@@ -676,7 +837,12 @@ void KEROSENE_CALL switchSeat(void* user) {
     for (int i = 0; i < r.count; ++i)
         if (occupantOf(r.vehicle, i - 1) == r.player) { current = i; break; }
     if (current < 0 && !rail(r.vehicle)) return report("Wait until you are seated");
-    // A transport bench may have no car-seat index. Only offer verified passenger slots in that case.
+    if (user && static_cast<Row*>(user)->index == 0 && current != 0) {
+        logState("TAKE_WHEEL", r.player, r.vehicle, ++marker);
+        return takeWheel(r, r.vehicle, current);
+    }
+    swapRequest = {};
+    // A transport bench may have no car-seat index.
     if (current < 0) {
         const int seat = user ? static_cast<Row*>(user)->index : firstPassenger(r);
         if (seat <= 0 || seat >= r.count) return report("No confirmed rail passenger seat");
@@ -690,13 +856,14 @@ void KEROSENE_CALL switchSeat(void* user) {
     }
     for (int step = 1; step < r.count; ++step) {
         const int i = (current + step) % r.count;
-        if (stateOf(r, i) == State::Free) return move(r, i);
+        if (stateOf(r, i) == State::Free && !risky(r, i)) return move(r, i);
     }
     report("No other seat is free");
 }
 
-void update(Row& row, State state) {
-    if (row.state == state) return;
+void update(Row& row, State state, bool uncertain) {
+    if (row.state == state && row.uncertain == uncertain) return;
+    row.uncertain = uncertain;
     void* c = host->context;
     row.state = state;
     host->item_set_visible(c, row.item, state != State::Hidden);
@@ -704,12 +871,23 @@ void update(Row& row, State state) {
     const char* names[] = {" - Driver", " - Front passenger", " - Rear left", " - Rear right"};
     const char* suffix = state == State::Current ? "  [You]" : state == State::Occupied ? "  [Occupied]" : "";
     char label[80];
-    std::snprintf(label, sizeof label, "Seat %d%s%s", row.index + 1, row.index < 4 ? names[row.index] : "", suffix);
+    const char* location = uncertain ? " - Unstable" : row.index < 4 ? names[row.index] : "";
+    std::snprintf(label, sizeof label, "Seat %d%s%s", row.index + 1, location, suffix);
     host->item_set_label(c, row.item, label);
-    host->item_set_badge(c, row.item, state == State::Occupied ? KEROSENE_BADGE_NA : KEROSENE_BADGE_NONE);
+    host->item_set_badge(c, row.item, state == State::Occupied && row.index != 0 ? KEROSENE_BADGE_NA : KEROSENE_BADGE_NONE);
 }
 
 void KEROSENE_CALL tick(void*, double dt) {
+    if (swapRequest.seconds > 0) {
+        swapRequest.seconds -= dt;
+        if (swapRequest.seconds <= 0 || !(host->get_state(host->context) & KEROSENE_STATE_MENU_OPEN) ||
+            !liveVehicle(swapRequest.v) || PLAYER::PLAYER_PED_ID() != swapRequest.p ||
+            occupantOf(swapRequest.v, -1) != swapRequest.driver ||
+            capacity(swapRequest.v) <= swapRequest.slot ||
+            occupantOf(swapRequest.v, swapRequest.slot - 1) != swapRequest.p)
+            swapRequest = {};
+    }
+    verifyBench(dt);
     verifyMove(dt);
     advanceHandoff(dt);
     checkDriver(dt);
@@ -717,11 +895,11 @@ void KEROSENE_CALL tick(void*, double dt) {
     watchPassenger(dt);
     scanIn -= dt;
     previewIn -= dt;
-    if (!pageVisible || displayed.vehicle.valid()) { preview = {}; previewIn = 0; }
+    if (!pageVisible) { preview = {}; previewIn = 0; }
     else if (previewIn <= 0) {
         previewIn = 0.15;
         const Ped p = PLAYER::PLAYER_PED_ID();
-        preview = alive(p) && !exists(rideOf(p)) ? target(p) : Vehicle{};
+        preview = alive(p) ? target(p, rideOf(p)) : Vehicle{};
     }
     pageVisible = false;
     void* c = host->context;
@@ -730,6 +908,7 @@ void KEROSENE_CALL tick(void*, double dt) {
     if (refreshIn > 0) return;
     refreshIn = 0.2;
     const Ride r = currentRide();
+    if (unstable.vehicle.valid() && unstable.vehicle != r.vehicle) unstable = {};
     const bool driver = atControls(r.player, r.vehicle);
     if (driver != showStop) {
         showStop = driver;
@@ -740,19 +919,21 @@ void KEROSENE_CALL tick(void*, double dt) {
         const bool train = r.vehicle.valid() && rail(r.vehicle);
         host->item_set_visible(c, message, r.count == 0 || train);
         if (train && r.count) host->item_set_label(c, message, r.count == 1 ?
-            "Rail transport - no passenger slots" : "Rail transport - reported seats only");
+            "Rail transport - bench / cab" : "Rail transport - reported seats only");
         if (!r.count) host->item_set_label(c, message, r.vehicle.valid() ? "Seat count unavailable" : "Get in a vehicle");
         // Allocate new rows only for larger vehicles. A lower page limit still allows cycling through all seats.
         while (allocated < r.count) {
             Row& row = rows[allocated];
-            const auto item = host->add_action(c, seats, "Seat", "Move to this seat. Layouts vary by model.", switchSeat, &row);
+            const auto item = host->add_action(c, seats, "Seat", allocated ?
+                "Move to this position. Layouts vary by model." :
+                "Request control. An NPC needs a spare seat or a confirmed swap.", switchSeat, &row);
             if (!item) break;
             row = {allocated, item, State::Hidden};
             ++allocated;
         }
     }
     for (int i = 0; i < allocated && (i < r.count || i < displayed.count); ++i)
-        update(rows[i], i < r.count ? stateOf(r, i) : State::Hidden);
+        update(rows[i], i < r.count ? stateOf(r, i) : State::Hidden, risky(r, i));
     displayed = r;
 }
 
@@ -772,7 +953,7 @@ KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_info(KeroseneAddonInfoV1* o
     out->abi_minor = 1;
     std::snprintf(out->id, sizeof out->id, "vehicle-seats");
     std::snprintf(out->name, sizeof out->name, "Vehicle Seats");
-    std::snprintf(out->version, sizeof out->version, "0.4.0");
+    std::snprintf(out->version, sizeof out->version, "0.5.0");
     return KEROSENE_OK;
 }
 
@@ -783,6 +964,9 @@ KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_init(const KeroseneApiV1* a
     metroSide = 0;
     snap = exactBands = pageVisible = false;
     showStop = false;
+    unstable = {};
+    boarding = {};
+    swapRequest = {};
     motion = {};
     driverCheck = {};
     rangeIndex = 0;
@@ -808,9 +992,9 @@ KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_init(const KeroseneApiV1* a
     seats = api->menu_create(c, "Switch Seat");
     if (!seats) return KEROSENE_ERROR;
     const auto button = api->add_action(c, page, "Get in Driver Seat",
-        "Wait for the NPC to take a free passenger seat. Full cars keep their driver.", drive, nullptr);
+        "Aim at another vehicle to board it. Use Switch Seat for your current driver.", drive, nullptr);
     const auto passenger = api->add_action(c, page, "Get in Passenger Seat",
-        "Take the first free passenger seat. The driver stays in control.", rideAlong, nullptr);
+        "Board a different vehicle as passenger. The driver stays in control.", rideAlong, nullptr);
     if (!button || !passenger || !api->add_link(c, page, "Switch Seat", "Choose a free seat without leaving your vehicle.", seats))
         return KEROSENE_ERROR;
     constexpr const char* modes[] = {"Free Aim", "Nearest"};
