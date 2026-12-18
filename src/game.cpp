@@ -1291,6 +1291,13 @@ bool spawnedByKerosene(const Entity& e) {
 }
 
 bool createVehicle(uint64_t key, Vector3 pos, float heading, Vehicle* out) {
+    // Also covers callers outside Vehicle Spawner (addons, Spooner, the sandbox).
+    // Neither generic vehicle path establishes correct track placement or coupling.
+    if (railspawn::isRail(key)) {
+        if (out) *out = {};
+        util::log("create vehicle 0x%016llX refused: rail vehicles require track placement", (unsigned long long)key);
+        return false;
+    }
     std::string why;
     if (!vspawn::vehicle(key, pos, heading, out, &why)) {
         // 0.13.1: one the game is still making isn't asked for again (it would land too: a second one later).

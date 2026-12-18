@@ -552,6 +552,11 @@ void spawnNow(uint64_t key, const std::string& label0, const std::string& setup,
     // deleted, so nothing is gone while it loads.
     const bool loaded = game::loadModel(key, 5000);
     util::log("spawn \"%s\": model loaded %d", label.c_str(), loaded);
+    // The game may only identify a model once streamed in.
+    if (railspawn::isRail(key)) {
+        game::releaseModel(key);
+        return util::notify("Rail vehicle. Use Trains & Railway");
+    }
     prune();
     const Footprint fp = footprint(key);
     const Vehicle cur = game::vehicle();
@@ -644,6 +649,13 @@ void spawnNow(uint64_t key, const std::string& label0, const std::string& setup,
 // label: what to show (the typed text for typed spawns, the pretty name for list entries).
 void spawn(uint64_t key, const std::string& label, const std::string& setup = std::string(),
            std::function<void(const Vehicle&)> then = {}) {
+    // Refuse before touching pending requests or Despawn Previous. This covers
+    // categories, typed names, hashes, versions, favorites and saved vehicles.
+    if (railspawn::isRail(key)) {
+        util::notify("Rail vehicles need a track and a train configuration. Road spawn cancelled.");
+        if (ui::isOpen()) ui::push(railspawn::build());
+        return;
+    }
     if (g_despawnPrev) g_requests.clear();  // one at a time: the newest request replaces one still waiting
     if (g_requests.size() >= 8) return util::notify("Still spawning: wait for the vehicles already on their way");
     g_requests.push_back({key, label, setup, std::move(then)});
@@ -1018,6 +1030,13 @@ int buildOptions() {
     // drives (Performance), Vehicle Jump, keeping it in one piece, fuel and keys, the Speedometer. The pages split off
     // keep their rows' remembered values under vehicle_options.
     int id = ui::create("Vehicle", "vehicle_options");
+    const int engineM = vengine::build();
+    const int seatsM = vseats::build();
+    const int doorsM = vdoors::build();
+    const int windowsM = vwindows::build();
+    const int trailerMenu = trailers::buildMenu();
+    const int railwayM = railway::build();
+    const int diagnosticsM = vehicleTools::diagnostics();
     const int speedo = speedometer::buildMenu();
     const int shop = vshop::buildMenu();
     const int wheels = vshop::wheelsMenu();
@@ -1062,12 +1081,18 @@ int buildOptions() {
             Vehicle v = needVehicle();
             if (v.valid()) { repair(v); util::notify("Vehicle repaired"); }
         })
+        .link("Engine", engineM, "Start or stop the engine, repair it separately and manage ignition on exit.")
         .action("Flip Upright", "Puts the vehicle back on its wheels.", [] {
             Vehicle v = needVehicle();
             if (!v.valid()) return;
             Vector3 r = ENTITY::GET_ENTITY_ROTATION(v, 2);
             ENTITY::SET_ENTITY_ROTATION(v, game::vec(0, 0, r.z), 2, TRUE);
         })
+        .link("Seats", seatsM, "Enter a targeted vehicle, switch seats or ask passengers to leave.")
+        .link("Doors", doorsM, "Control individual doors, the hood and cargo panels.")
+        .link("Windows", windowsM, "Roll individual windows or all four up and down.")
+        .link("Trailer Management", trailerMenu, "Manage a trailer and its cargo.", trailers::selectHitch)
+        .link("Trains & Railway", railwayM, "Plan trains, drive, manage carriages and board the metro.")
         .link("Mod Shop", shop, "Every slot and part the game lists for the vehicle you're in: engine, brakes, body "
               "kit, rims, liveries, lights... Full Upgrade, Random Look and Back to Stock too.")
         .markNew("0.11.1")
@@ -1090,6 +1115,7 @@ int buildOptions() {
         .link("Fuel & Keys", fuelM, "Refuel, Infinite Fuel, and starting any car without the Key Cloner.")
         .link("Speedometer", speedo, "Your vehicle's speed on screen: units, position, peak speed and an accuracy check.")
         .val([] { return i18n::tr(speedometer::enabled() ? "On" : "Off"); })
+        .link("Diagnostics", diagnosticsM, "Write vehicle, seat, door, window, trailer and rail observations to ViceHook.log.")
         .action("Delete Current Vehicle", "Removes the vehicle you're in (you're put on foot first).", [] {
             Vehicle v = needVehicle();
             if (!v.valid()) return;
@@ -1192,6 +1218,7 @@ int buildOptions() {
 }
 
 void tick(double now) {
+    vehicleTools::tick(now);
     vtrackers::tick(now);
     vnokey::tick(now);
     vfuel::tick(now);

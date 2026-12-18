@@ -469,6 +469,7 @@ int buildMenu() {
             freecam::ghost(false);
             freecam::setActive(false);
             noclip::off();
+            vehicleTools::reset();
             spooner::off();
             firstperson::off();
             player::reset();
@@ -522,6 +523,7 @@ int buildMenu() {
             freecam::ghost(false);
             freecam::setActive(false);
             noclip::off();
+            vehicleTools::reset();
             spooner::off();
             firstperson::off();
             player::reset();

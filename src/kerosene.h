@@ -270,12 +270,101 @@ namespace vcustom {
 int buildMenu(const std::function<void(ui::Menu&)>& afterPaint = {});  // Vehicle Modifications; afterPaint adds rows after Paint
 void tick(double now);
 }  // namespace vcustom
+// Vehicle pages compiled into the host. No addon registration or separate ASI required.
+namespace vengine {
+int build();
+void tick();
+void reset();
+void setRunning(Vehicle v, bool on);
+void repairOnly(Vehicle v);
+}
+namespace vwindows {
+int build();
+void tick();
+void reset();
+void logMarker();
+}
+namespace vseats {
+int build();
+int kickMenu();
+int railKickMenu();
+void tick();
+void draw();
+void reset();
+void logMarker();
+Vehicle currentRail();  // occupied cab, native seat or verified bench owner
+Vehicle railTarget();
+bool onBench();
+void takeDriver(Vehicle v);
+void board(Vehicle v);
+void sitOnBench(Vehicle v);
+void standUp();
+int& railExitSide();
+void railStop();
+}
+namespace vdoors {
+int build();
+int railMenu();
+void tick();
+void reset();
+void recoverAfterReload();
+void logMarker();
+// Side in the carriage's local frame: -1 left, +1 right, 0 all.
+bool mapped(Vehicle car, int side);
+bool closed(Vehicle car, int side);
+void group(Vehicle car, int side, bool open);
+}
+namespace vfinish {
+int build();
+int wheelsMenu();
+void tick();
+void reset();
+}
+namespace railspawn {
+int build();
+int compositionMenu();
+int savedMenu();
+void despawn();
+void reset();
+void tick();
+bool isRail(uint64_t model);
+bool station(Vehicle v, int& side);
+}
+namespace railway {
+bool targeting();
+bool train(Vehicle v);
+bool stopped(Vehicle v);
+std::vector<Vehicle> orderedCars();
+int build();
+void tick(double now);
+void reset();
+void logMarker();
+void logMotion();
+Vehicle selected();
+std::vector<Vehicle> carriages();
+std::vector<Vehicle> targets();
+}
+namespace vehicleTools {
+int diagnostics();
+void tick(double now);
+void reset();
+}
+
+namespace trailers {
+int buildMenu();  // Vehicle > Trailer Management
+void selectHitch();
+void logMarker();
+void tick(double now);
+void reset();
+}  // namespace trailers
+
 // Mod Shop and Wheels & Tires (vehshop.cpp, 0.11.1, from Gamen0ut's #133): every slot of the vehicle you're in, every part
 // the game lists for it, its other kits' parts and every part in the game; names from data\vehicle_parts.txt.
 namespace vshop {
 int buildMenu();   // Vehicle > Mod Shop
 int wheelsMenu();  // Vehicle > Wheels & Tires
 void tick(double now);
+std::string slotGroup(uint32_t slot);  // untranslated Mod Shop group
 std::string slotName(uint32_t slot);
 std::string partName(uint32_t item);
 struct Kit { uint32_t kit = 0; std::string name; std::vector<uint32_t> presets; };
@@ -285,7 +374,8 @@ int64_t readSlot(const Vehicle& v, uint32_t slot);         // the item in a slot
 // The mod shop's fit: what's in the slot off, the item on (0: just off), checked 0.4 s later; anyPart: the game's add
 // routine first (no kit check), as a part the car's kit doesn't list needs. Fits between beginBatch and endBatch are
 // counted together ("Full Upgrade: 9 of 9 parts on").
-void fit(const Vehicle& v, uint32_t slot, uint32_t item, bool anyPart);
+// A trailer can detach before the delayed check. Keep the readback, skip the second write.
+void fit(const Vehicle& v, uint32_t slot, uint32_t item, bool anyPart, bool allowRetry = true);
 void beginBatch(const std::string& what);
 void endBatch();
 void forgetCar();  // read the car's mod component again (after a preset changed its kit)
