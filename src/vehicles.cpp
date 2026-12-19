@@ -1019,6 +1019,7 @@ int buildOptions() {
     // keep their rows' remembered values under vehicle_options.
     int id = ui::create("Vehicle", "vehicle_options");
     const int speedo = speedometer::buildMenu();
+    const int windowsM = vwindows::build();
     const int shop = vshop::buildMenu();
     const int wheels = vshop::wheelsMenu();
     const int saved = vsaved::buildMenu();
@@ -1068,6 +1069,7 @@ int buildOptions() {
             Vector3 r = ENTITY::GET_ENTITY_ROTATION(v, 2);
             ENTITY::SET_ENTITY_ROTATION(v, game::vec(0, 0, r.z), 2, TRUE);
         })
+        .link("Windows", windowsM, "Roll individual windows or all four up and down.")
         .link("Mod Shop", shop, "Every slot and part the game lists for the vehicle you're in: engine, brakes, body "
               "kit, rims, liveries, lights... Full Upgrade, Random Look and Back to Stock too.")
         .markNew("0.11.1")
@@ -1192,6 +1194,7 @@ int buildOptions() {
 }
 
 void tick(double now) {
+    vwindows::tick();
     vtrackers::tick(now);
     vnokey::tick(now);
     vfuel::tick(now);

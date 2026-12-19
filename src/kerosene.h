@@ -402,6 +402,11 @@ void toggle();
 bool active();
 void tick(double now);  // UI fiber, every frame: the hotkey, and stops it on arrival or when you take over
 }  // namespace vautodrive
+namespace vwindows {
+int build();
+void tick();
+void reset();
+}  // namespace vwindows
 namespace vehicles {
 int buildSpawner();
 int buildOptions();

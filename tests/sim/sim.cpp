@@ -4589,6 +4589,8 @@ static void fillHarness(WsHarness& h) {
     };
 }
 
+#include "vwindows.inc"
+
 int main() {
     for (auto& n : kNDB) g_ndb[n.id] = &n;
     if (const char* phase = getenv("KEROSENE_SIM_TRAINING")) {
@@ -4646,6 +4648,7 @@ int main() {
     if (const char* e = getenv("KEROSENE_SIM_EJECTION")) return ejectionRun(atoi(e));
     if (getenv("KEROSENE_SIM_DRIVE")) return driveRun();
     if (getenv("KEROSENE_SIM_DELETE")) return deleteRun();
+    if (getenv("KEROSENE_SIM_VWINDOWS")) return simVWindows();
     if (getenv("KEROSENE_SIM_SHOP")) return shopRun();
     if (const char* nn = getenv("KEROSENE_SIM_NEW")) return newRun(atoi(nn));
     if (const char* q = getenv("KEROSENE_SIM_QUICK")) return quickRun(atoi(q));

@@ -116,6 +116,14 @@ for m in newer:v99.0.0-alpha same:v0.11.0-alpha older:v0.10.2-alpha none: junk:l
   rm -rf run_update && mkdir -p run_update/mods/Kerosene && cp -r ../../data/* run_update/mods/Kerosene/
   KEROSENE_SIM_ROOT="$PWD/run_update/" KEROSENE_SIM_UPDATE="${m%%:*}" KEROSENE_SIM_LATEST="${m#*:}" ./sim
 done
+# Vehicle > Windows
+(
+vwindows_run=$(mktemp -d)
+trap 'rm -rf "$vwindows_run"' 0
+mkdir -p "$vwindows_run/mods/Kerosene"
+cp -r ../../data/. "$vwindows_run/mods/Kerosene/"
+KEROSENE_SIM_ROOT="$vwindows_run/" KEROSENE_SIM_VWINDOWS=1 ./sim
+)
 # Mod Shop, Saved Vehicles, Brake Power, versions (0.11.1).
 rm -rf run_shop && mkdir -p run_shop/mods/Kerosene && cp -r ../../data/* run_shop/mods/Kerosene/
 KEROSENE_SIM_ROOT="$PWD/run_shop/" KEROSENE_SIM_SHOP=1 ./sim
