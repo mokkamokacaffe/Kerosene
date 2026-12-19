@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="dark"><title>Kerosene Setup • Interactive preview</title>
+<link rel="icon" href="data:image/png;base64,%%ICON%%">
+<style>%%STYLE%%</style></head>
+<body>
+<div class="desk">
+<main id="win">
+<header><img src="data:image/png;base64,%%ICON%%" alt="" width="22" height="22"><strong>Kerosene Setup</strong><div class="spacer"></div>
+<button data-a="scenarios" class="picker" aria-haspopup="dialog"><span data-icon="sliders"></span><span>Scenarios</span><span data-icon="down"></span></button>
+<span class="divider"></span><button data-a="help" title="Help" aria-label="Help" class="square"><span data-icon="help"></span></button>
+<button data-a="cancel" title="Close" aria-label="Close setup" class="square"><span data-icon="x"></span></button></header>
+<div class="split">
+<aside><canvas id="bay" aria-hidden="true"></canvas><img class="logo" alt="Kerosene" src="data:image/png;base64,%%LOGO%%">
+<div class="brandline"><a href="https://kerosene.gg/" target="_blank" rel="noopener noreferrer">kerosene<span>.gg</span><span data-icon="ext"></span></a><span>v0.14.0-alpha</span></div></aside>
+<section id="wizard" aria-label="Setup wizard">
+<div id="steps"></div>
+<div id="content"></div>
+<footer id="foot"></footer></section></div>
+</main>
+<div class="note"><span data-icon="flask"></span><strong>Interactive preview</strong><span class="dot">·</span><span>No files are changed</span><button data-a="reset"><span data-icon="reset"></span>Reset</button></div>
+</div>
+<dialog id="dialog" aria-labelledby="dt"></dialog>
+<div id="announcer" class="sr" aria-live="polite"></div>
+<script>const docs=%%DOCS%%;
+%%ART%%
+%%APP%%
+</script>
+</body></html>

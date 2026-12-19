@@ -1,5 +1,7 @@
 # Kerosene v0.14.0-alpha
 
+> **Windows Setup preview on this fork** · [Get the installer](https://github.com/mokkamokacaffe/Kerosene/releases/tag/setup-v0.1.0) · [Try the interactive HTML](https://github.com/mokkamokacaffe/Kerosene/releases/download/setup-v0.1.0/Kerosene-Setup.html) · [Setup and addon guide](setup/README.md)
+
 <p align="center">
   <img src="https://github.com/user-attachments/assets/eb4a60bf-39e7-4843-a749-6da4acd803c0" alt="Kerosene.gg" width="55%">
 </p>
