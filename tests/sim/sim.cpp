@@ -384,6 +384,12 @@ static std::vector<KeyboardHandler> g_handlers;
 // ------------------------------------------------------------------ draw recording
 static FILE* g_drawOut = nullptr; static int g_drawCount = 0; static std::vector<std::string> g_texPaths;
 
+namespace seatTest { extern bool active; bool native(const std::string&); }
+namespace doorTest { static bool active; static bool native(); }
+namespace finishTest { extern bool active; bool native(const std::string&); }
+namespace railSpawnTest { static bool active = false; bool native(const std::string&); }
+namespace railTest { static bool active = false; bool native(const std::string&); }
+
 extern "C" {
 void scriptRegister(HMODULE, void (*main)()) { auto* s = new Script; s->main = main; s->stack.resize(1 << 20); g_scripts.push_back(s); }
 void scriptUnregister(HMODULE) {}
@@ -426,7 +432,13 @@ int createTexture(const char* p) { std::string s(p); for (char& ch : s) if (ch =
 void drawImage(int t, float x, float y, float w, float h, float o) { ++g_drawCount; if (g_drawOut && t >= 0 && size_t(t) < g_texPaths.size()) fprintf(g_drawOut, "I %s %f %f %f %f %f\n", g_texPaths[size_t(t)].c_str(), x, y, w, h, o); }
 static std::vector<double> g_noteT, g_logT;
 void showNotification(const char* s) { g_notes.push_back(s); g_noteT.push_back(g_simTime); printf("    [notify] %s\n", s); }
+namespace trailerTest {
+static bool active = false, detachOnSpawn = false;
+static uint64_t attached = 0;
+bool native(const std::string& name);
+}
 BOOL spawnObject(uint64_t key, Vector3 p, Object* out) {
+    if (trailerTest::detachOnSpawn) trailerTest::attached = 0;
     scriptWait(0);
     if (!g_objKeys.count(key)) return FALSE;
     out->a = newEnt(2, key, p.x, p.y, p.z, 0.f); out->b = 0xBEEF;
@@ -545,6 +557,12 @@ uint64_t* nativeCall() {
     auto& c = g_cells;
     auto E = [&](size_t i) { return c.size() > i ? c[i] : 0; };
     auto ent = [&](size_t i) -> Ent* { auto f = W.find(E(i)); return f == W.end() ? nullptr : &f->second; };
+    if (doorTest::active && doorTest::native()) return g_ret;
+    if (seatTest::active && seatTest::native(n)) return g_ret;
+    if (finishTest::active && finishTest::native(n)) return g_ret;
+    if (railSpawnTest::active && railSpawnTest::native(n)) return g_ret;
+    if (railTest::active && railTest::native(n)) return g_ret;
+    if (trailerTest::active && trailerTest::native(n)) return g_ret;
     if (g_tpWorld && tpNative(n, c, g_ret)) return g_ret;
     if (g_simWanted && simWantedNative(n, c)) return g_ret;
     if (n == "PLAYER_PED_ID") retEnt(g_playerPed);
@@ -4477,6 +4495,7 @@ bool simEntityExists(uint64_t id) { return alive(id); }
 uint64_t simLastEntity(int kind) { uint64_t last = 0; for (auto& [id, e] : W) if (e.kind == kind && alive(id) && id > last) last = id; return last; }
 
 
+
 // ------------------------------------------------------------------ 0.13.5: the Workshop (KEROSENE_SIM_WORKSHOP=1, then =2; =3 the website's list)
 // The checks are in workshop_test.cpp (it includes Kerosene's own headers); here, the simulator's side of it.
 #include "workshop_harness.h"
@@ -4589,8 +4608,25 @@ static void fillHarness(WsHarness& h) {
     };
 }
 
+#include "trailers.inc"
+#include "railspawn.inc"
+#include "vseats.inc"
+#include "vdoors.inc"
+#include "vengine.inc"
+#include "vwindows.inc"
+#include "vfinish.inc"
+#include "railway.inc"
+
+
 int main() {
     for (auto& n : kNDB) g_ndb[n.id] = &n;
+    if (getenv("KEROSENE_SIM_VENGINE")) return simVEngine();
+    if (getenv("KEROSENE_SIM_VWINDOWS")) return simVWindows();
+    if (const char* mode = getenv("KEROSENE_SIM_SEATS")) return seatTest::run(mode);
+    if (const char* mode = getenv("KEROSENE_SIM_DOORS")) return doorTest::run(strcmp(mode, "unsupported") == 0);
+    if (getenv("KEROSENE_SIM_FINISH")) return finishTest::run();
+    if (getenv("KEROSENE_SIM_RAILSPAWN")) return railSpawnTest::run();
+    if (getenv("KEROSENE_SIM_RAILWAY")) return railTest::run();
     if (const char* phase = getenv("KEROSENE_SIM_TRAINING")) {
         Ent player;
         player.model = PLAYER_KEY;
@@ -4646,6 +4682,7 @@ int main() {
     if (const char* e = getenv("KEROSENE_SIM_EJECTION")) return ejectionRun(atoi(e));
     if (getenv("KEROSENE_SIM_DRIVE")) return driveRun();
     if (getenv("KEROSENE_SIM_DELETE")) return deleteRun();
+    if (getenv("KEROSENE_SIM_TRAILER")) return trailerTest::run();
     if (getenv("KEROSENE_SIM_SHOP")) return shopRun();
     if (const char* nn = getenv("KEROSENE_SIM_NEW")) return newRun(atoi(nn));
     if (const char* q = getenv("KEROSENE_SIM_QUICK")) return quickRun(atoi(q));

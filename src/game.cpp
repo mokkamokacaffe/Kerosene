@@ -1291,6 +1291,13 @@ bool spawnedByKerosene(const Entity& e) {
 }
 
 bool createVehicle(uint64_t key, Vector3 pos, float heading, Vehicle* out) {
+    // Also covers callers outside Vehicle Spawner (addons, Spooner, the sandbox).
+    // Neither generic vehicle path establishes correct track placement or coupling.
+    if (railspawn::isRail(key)) {
+        if (out) *out = {};
+        util::log("create vehicle 0x%016llX refused: rail vehicles require track placement", (unsigned long long)key);
+        return false;
+    }
     std::string why;
     if (!vspawn::vehicle(key, pos, heading, out, &why)) {
         // 0.13.1: one the game is still making isn't asked for again (it would land too: a second one later).
@@ -1488,28 +1495,32 @@ std::vector<Vehicle> nearbyVehicles(float radius, int max) {
 // The game's nearby list of any ped (what its AI knows is around it): the same managed array nearbyPeds reads for
 // you. Every ped has one, so starting from yours and reading the lists of the peds found reaches past the
 // player's own list (often about 16 entries). No radius here: callers filter by distance.
-std::vector<Ped> pedsNear(const Ped& who, int max) {
+std::vector<Ped> pedsNear(const Ped& who, int max, bool* scanned) {
+    if (scanned) *scanned = false;
     std::vector<Ped> out;
     if (!exists(who) || !nativeOk(id::GET_PED_NEARBY_PEDS)) return out;
     Ped self = me();
-    scanManaged([&](Any buf) { PED::GET_PED_NEARBY_PEDS(who, buf, -1); }, [&](const Entity& e) {
+    const bool ok = scanManaged([&](Any buf) { PED::GET_PED_NEARBY_PEDS(who, buf, -1); }, [&](const Entity& e) {
         if ((int)out.size() >= max || e == self || e == who) return false;
         if (!ENTITY::DOES_ENTITY_EXIST(e) || !ENTITY::IS_ENTITY_A_PED(e) || PED::IS_PED_A_PLAYER(e)) return false;
         out.push_back(e);
         return true;
     });
+    if (scanned) *scanned = ok;
     return out;
 }
-std::vector<Vehicle> vehiclesNear(const Ped& who, int max) {
+std::vector<Vehicle> vehiclesNear(const Ped& who, int max, bool* scanned) {
+    if (scanned) *scanned = false;
     std::vector<Vehicle> out;
     if (!exists(who) || !nativeOk(id::GET_PED_NEARBY_VEHICLES)) return out;
     Vehicle mine = vehicle();
-    scanManaged([&](Any buf) { PED::GET_PED_NEARBY_VEHICLES(who, buf); }, [&](const Entity& e) {
+    const bool ok = scanManaged([&](Any buf) { PED::GET_PED_NEARBY_VEHICLES(who, buf); }, [&](const Entity& e) {
         if ((int)out.size() >= max || e == mine) return false;
         if (!ENTITY::DOES_ENTITY_EXIST(e) || !ENTITY::IS_ENTITY_A_VEHICLE(e)) return false;
         out.push_back(e);
         return true;
     });
+    if (scanned) *scanned = ok;
     return out;
 }
 // ---- camera rotation units ---------------------------------------------------------------------------

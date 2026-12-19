@@ -119,6 +119,17 @@ done
 # Mod Shop, Saved Vehicles, Brake Power, versions (0.11.1).
 rm -rf run_shop && mkdir -p run_shop/mods/Kerosene && cp -r ../../data/* run_shop/mods/Kerosene/
 KEROSENE_SIM_ROOT="$PWD/run_shop/" KEROSENE_SIM_SHOP=1 ./sim
+# Vehicle and railway pages. Independent profiles keep Remember Options and hitch state isolated.
+for scenario in TRAILER=1 VENGINE=1 VWINDOWS=1 SEATS=normal SEATS=missing SEATS=larp DOORS=1 DOORS=unsupported FINISH=1 RAILSPAWN=1 RAILWAY=1; do
+  (
+    vehicle_run=$(mktemp -d)
+    trap 'rm -rf -- "$vehicle_run"' 0
+    mkdir -p "$vehicle_run/mods/Kerosene"
+    cp -r ../../data/. "$vehicle_run/mods/Kerosene/"
+    if [ "$scenario" = SEATS=larp ]; then export KEROSENE_SIM_LAYER=larp; fi
+    env KEROSENE_SIM_ROOT="$vehicle_run/" "KEROSENE_SIM_$scenario" ./sim
+  )
+done
 # Vehicle Pictures (0.13.0): the game's own pictures, when its store is there (KEROSENE_SIM_TTPF, else skipped).
 rm -rf run_vpic && mkdir -p run_vpic/mods/Kerosene && cp -r ../../data/* run_vpic/mods/Kerosene/
 KEROSENE_SIM_ROOT="$PWD/run_vpic/" KEROSENE_SIM_VPIC=1 ./sim

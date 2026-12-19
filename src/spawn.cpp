@@ -13,6 +13,7 @@
 // strong-handle helper, wait for status 5, read the entity at +0x28, release the pin. Addresses are for
 // build 1.0.2.1 (the only build ViceHook supports).
 #include "kerosene.h"
+#include "rail_native.h"
 
 #ifdef _WIN32
 #include <intrin.h>
@@ -312,6 +313,7 @@ struct Late {
     uint64_t holder[4] = {};
     double since = 0;
     std::string what;
+    bool train = false;
 };
 std::vector<Late> g_late;
 
@@ -327,7 +329,7 @@ uint64_t resolveStrong(uint32_t handle) {
     return rd64(slots + uint64_t((handle >> 4) & 0xFFFFFF) * stride) & 0x00FFFFFFFFFFFFFFull;
 }
 
-bool finish(uint64_t task, Entity* out, const char* what, std::string* why) {
+bool finish(uint64_t task, Entity* out, const char* what, std::string* why, bool train = false) {
     *out = Entity{};
     if (!readable(task, 0x40)) { *why = "the create native returned no task"; return false; }
     uint64_t holder[4] = {};
@@ -342,6 +344,7 @@ bool finish(uint64_t task, Entity* out, const char* what, std::string* why) {
             if (((q[2] >> 16) & 0xFF) == 5) {
                 uint64_t err = q[4], a = q[5], b = q[6];
                 reinterpret_cast<void (*)(void*, void*)>(g_imgLo + kUnpinRva)(holder, nullptr);  // only once done
+                if (train) g_timedOut = false;
                 if (err) { *why = "the game refused it"; return false; }
                 out->a = a;
                 out->b = b;
@@ -359,7 +362,12 @@ bool finish(uint64_t task, Entity* out, const char* what, std::string* why) {
     memcpy(l.holder, holder, sizeof(holder));
     l.since = util::now();
     l.what = what;
+    l.train = train;
     g_late.push_back(l);
+    if (train) {
+        util::log("RAIL CREATE timeout. Watch late result without generic vehicle deletion.");
+        return false;
+    }
     util::log("spawn: %s still being made by the game after %.0f s: not asked for again, and what it makes is removed "
               "when it lands (%zu waiting)", what, kMaxWaitS, g_late.size());
     return false;
@@ -401,6 +409,35 @@ bool vehicle(uint64_t key, Vector3 pos, float heading, Vehicle* out, std::string
         task = nativeCall()[0];
     }  // the program set back
     return finish(task, out, "vehicle", why);
+}
+
+// VI ScriptHook's generated create_vehicle_from_parameters_async binds
+// this eight-cell call to Task<Vehicle>. Require that type in the CURRENT
+// program. Do not switch contexts or retry the ordinary vehicle spawner.
+bool missionTrain(uint32_t config, Vector3 pos, float angle, Vehicle* out, std::string* why) {
+    if (!out || !why) return false;
+    *out = {};
+    g_timedOut = false;
+    if (!config || !railNative::valid(pos.x, pos.y, pos.z, angle) ||
+        !ready(why) || !game::nativeOk(railNative::create)) return false;
+    const auto program = currentProgram();
+    const uint32_t type = program ? tokenFor(program, kVehicleTask) : 0;
+    if (!type) {
+        *why = "no vehicle task type in the active program";
+        return false;
+    }
+    const auto args = railNative::request(config, pos.x, pos.y, pos.z, angle, type);
+    // Once dispatched, a missing result is ambiguous until the task gives
+    // us a definite answer. Keep the train UI locked on such failures.
+    g_timedOut = true;
+    nativeInit(railNative::create);
+    for (uint64_t c : args) nativePush64(c);
+    const auto result = nativeCall();
+    if (!result || !result[0]) {
+        *why = "train creation returned no task";
+        return false;
+    }
+    return finish(result[0], out, "mission train", why, true);
 }
 
 bool ped(uint64_t key, Vector3 pos, float heading, Ped* out, std::string* why) {
@@ -541,6 +578,13 @@ void tickLate(double now) {
                 e.b = q[6];
                 reinterpret_cast<void (*)(void*, void*)>(g_imgLo + kUnpinRva)(l.holder, nullptr);
                 const bool made = !err && e.valid() && game::exists(e);
+                if (l.train) {
+                    // A train can be occupied by the time a late result arrives.
+                    // Never run the single-entity deletion path on its lead.
+                    railtrial::late(!err && e.valid() ? e : Vehicle{});
+                    g_late.erase(g_late.begin() + long(i));
+                    continue;
+                }
                 const bool gone = made && game::deleteEntity(e);
                 util::log("spawn: the %s given up on %.0f s ago was made after all: %s", l.what.c_str(), now - l.since,
                           !made ? "nothing to remove" : gone ? "removed" : "couldn't be removed");

@@ -140,7 +140,7 @@ void rememberStock(const Vehicle& v, uint32_t slot, int64_t cur) {
 }
 
 // Fits waiting for their check, and batches (Full Upgrade, a saved vehicle) that say how many took when all are checked.
-struct Pending { Vehicle v; uint32_t slot = 0, item = 0; double at = 0; bool added = false; int batch = 0; };
+struct Pending { Vehicle v; uint32_t slot = 0, item = 0; double at = 0; bool mayRetry = false; int batch = 0; };
 struct Batch { int id = 0; std::string what; int total = 0, done = 0, took = 0; };
 std::vector<Pending> g_pending;
 std::vector<Batch> g_batches;
@@ -662,6 +662,8 @@ void buildRoot(ui::Menu& m) {
 }  // namespace
 
 // ---- shared ---------------------------------------------------------------------------------------------------------
+std::string slotGroup(uint32_t slot) { return kGroups[groupOf(slot)]; }
+
 std::string slotName(uint32_t slot) {
     load();
     const auto it = g_slotIndex.find(slot);
@@ -741,7 +743,7 @@ void endBatch() {
     g_openBatch = 0;
 }
 
-void fit(const Vehicle& v, uint32_t slot, uint32_t item, bool anyPart) {
+void fit(const Vehicle& v, uint32_t slot, uint32_t item, bool anyPart, bool allowRetry) {
     if (!game::exists(v)) return;
     const int64_t cur = readSlot(v, slot);
     if (cur == int64_t(item)) return;
@@ -754,7 +756,7 @@ void fit(const Vehicle& v, uint32_t slot, uint32_t item, bool anyPart) {
     }
     util::log("mod shop: %s %s: %08llX -> %08X (%s)", slotName(slot).c_str(), item ? partName(item).c_str() : "off",
               (unsigned long long)(cur < 0 ? 0 : cur), item, added ? "the game's add" : item ? "fit native" : "removed");
-    g_pending.push_back({v, slot, item, util::now() + 0.4, added || !item, g_openBatch});
+    g_pending.push_back({v, slot, item, util::now() + 0.4, allowRetry && !added && item != 0, g_openBatch});
     for (Batch& b : g_batches) if (b.id == g_openBatch) ++b.total;
     if (g_cur.v == v && g_cur.slot == slot) g_cur.at = 0;  // the page reads it again
 }
@@ -806,10 +808,10 @@ void tick(double now) {
         }
         const int64_t got = readSlot(p.v, p.slot);
         const bool took = p.item ? got == int64_t(p.item) : got <= 0;
-        if (!took && p.item && !p.added && gameAdd(p.v, p.item)) {  // the native refused it: the game's add, once
+        if (!took && p.mayRetry && gameAdd(p.v, p.item)) {  // the native refused it: the game's add, once
             util::log("mod shop: %s: %08X wasn't taken by the fit native (the slot holds %08llX): the game's add instead",
                       slotName(p.slot).c_str(), p.item, (unsigned long long)got);
-            p.added = true;
+            p.mayRetry = false;
             p.at = now + 0.4;
             ++i;
             continue;

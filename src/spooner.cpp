@@ -813,6 +813,12 @@ bool enter() {
 }
 
 void startGrab(const Entity& e) {
+    // Moving an individual rail car can split a moving consist. Keep selection available.
+    if (isVeh(e) && railway::train(e)) {
+        g_press = false;
+        util::notify("Rail cars cannot be dragged separately. Tap to select.");
+        return;
+    }
     Rec& r = adopt(e, false, (isVeh(e) || isPedE(e)) ? g_freezeVehicles : g_freezePlaced);
     select(e);
     if (r.att.valid()) {

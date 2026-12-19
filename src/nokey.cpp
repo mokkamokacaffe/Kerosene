@@ -48,9 +48,13 @@ bool unlock(const Vehicle& v) {
     return true;
 }
 
+void cancelAutoUnlock(Vehicle v) {
+    g_jobs.erase(std::remove_if(g_jobs.begin(), g_jobs.end(), [&](const Job& j) { return j.v == v; }), g_jobs.end());
+}
+
 void watch(const Vehicle& v) {
     if (!g_on || !game::exists(v)) return;
-    g_jobs.erase(std::remove_if(g_jobs.begin(), g_jobs.end(), [&](const Job& j) { return j.v == v; }), g_jobs.end());
+    cancelAutoUnlock(v);
     if (g_jobs.size() >= kMaxJobs) g_jobs.erase(g_jobs.begin());  // a burst of spawns: the oldest job goes
     g_jobs.push_back({v, util::now(), 0});
 }

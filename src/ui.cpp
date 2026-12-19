@@ -12,6 +12,7 @@
 // page (Search All), and kept from everything else while open (the game window's key messages too); rows named by where
 // they are (RowRef, each page's chain of links) for Favorites and Search All; / and = as the menu's keys.
 #include "kerosene.h"
+#include "vehicle_input.h"
 #include <atomic>
 #include <cctype>
 #include <cstring>
@@ -2572,7 +2573,7 @@ void layerOnlyReset() {
     for (LayerBit& lb : g_layerOnly) lb = LayerBit{};
     g_layerPrev = 0;
 }
-void padGuard(bool reading, double now) {
+void padGuard(bool reading, double now, const util::Pad& pad) {
     g_comboFresh = 0;
     const double win = settings.padWindow / 1000.0;
     int combos[int(Hotkey::Count) + 128];
@@ -2635,15 +2636,12 @@ void padGuard(bool reading, double now) {
             if (freshAny & WORD(~(bit | partners))) gb.state = kGPassed;
         }
     }
-    if (win <= 0 || !reading || !all) {  // no guard: the game reads the buttons as it always did
-        if (g_guardOn) pads::guardPad(0, 0, 0), g_guardOn = false;
-        layerOnlyReset();
-        return;
-    }
-    layerOnly(all, down, now);
+    const bool combosEnabled = win > 0 && reading && all;
+    if (combosEnabled) layerOnly(all, down, now);
+    else layerOnlyReset();
     WORD pass = 0;
     double passFor = 0;
-    for (int x = 0; x < 16; ++x) {
+    for (int x = 0; combosEnabled && x < 16; ++x) {
         const GuardBit& gb = g_guard[x];
         const LayerBit& lb = g_layerOnly[x];
         if (gb.state == kGPassed || lb.passed) pass |= WORD(1u << x), passFor = std::max(passFor, 0.15);
@@ -2651,7 +2649,27 @@ void padGuard(bool reading, double now) {
         else if (lb.replayUntil > now) pass |= WORD(1u << x), passFor = std::max(passFor, lb.replayUntil - now);
     }
     if (isOpen()) pass &= WORD(~kPadNav);  // the open menu's own buttons stay the menu's
-    const WORD hide = WORD(all & ~(kPadLT | kPadRT));  // the triggers are analog to the game: never kept
+    WORD hide = combosEnabled ? WORD(all & ~(kPadLT | kPadRT)) : 0;
+    WORD blocked = g_padSwallow;
+    for (int i = 0; i < n; ++i)
+        if ((down & combos[i]) == combos[i]) blocked |= WORD(combos[i]);
+    const bool driving = reading && gameInFront() && !isOpen() && !g_capturing && !textInputActive() &&
+                         !spooner::active() && !freecam::active() && !noclip::active();
+    // Combine vehicle actions with the existing combo guard in a single pad update.
+    const bool pedals = vehicleInput::pressure(pad.leftTrigger) > 0 || vehicleInput::pressure(pad.rightTrigger) > 0;
+    const WORD railTap = vseats::roadPad(down, fresh, blocked, now, driving, pedals, hide, pass);
+    // A consumed door tap must not be replayed on the next frame as a solo game command.
+    if (railTap) for (int i = 0; i < 16; ++i) if (railTap & (1u << i)) {
+        g_guard[i].replayUntil = 0;
+        g_layerOnly[i].replayUntil = 0;
+    }
+    railway::triggers(driving && !(blocked & kPadLT) ? pad.leftTrigger : 0,
+                      driving && !(blocked & kPadRT) ? pad.rightTrigger : 0, now);
+    if (!hide && !pass) {
+        if (g_guardOn) pads::guardPad(0, 0, 0), g_guardOn = false;
+        return;
+    }
+    if (pass) passFor = std::max(passFor, .06);
     g_guardOn = pads::guardPad(hide, pass, uint32_t(passFor * 1000.0 + 0.5)) || g_guardOn;
 }
 }  // namespace
@@ -2671,7 +2689,7 @@ static void pollPad() {
     g_padPrev = g_padNow;
     g_padNow = front ? padBits(pad, any) : 0;
     g_padSwallow &= g_padNow;  // a swallowed button counts again once it's been let go
-    padGuard(front && any, util::now());
+    padGuard(front && any, util::now(), pad);
     const WORD now = (any && !g_capturing) ? WORD(pad.buttons & ~g_padSwallow) : 0;
     for (const auto& m : kMap) {
         const bool was = (s_last & m.bit) != 0, is = (now & m.bit) != 0;

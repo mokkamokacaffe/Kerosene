@@ -14,7 +14,8 @@
 
 namespace vmods {
 
-#if defined(_WIN32) && defined(_MSC_VER)
+// Carriage and trailer kits need the same guarded reader in Clang Windows x64 builds.
+#if defined(_WIN32) && (defined(_MSC_VER) || (defined(__clang__) && defined(__SEH__) && defined(__x86_64__)))
 namespace {
 constexpr uint32_t kImageSize = 0x0B06D000u;
 constexpr uint64_t kEntityResolveRva = 0x007BA630;  // entity* (const guid16*)
@@ -452,7 +453,7 @@ const PaintItem* nearestPaint(uint32_t slotHash, int r, int g, int b) {
     return best;
 }
 
-#else  // the simulator, and builds that aren't MSVC: nothing, unless a simulator test turns its stand-in on (sim())
+#else  // the simulator, and builds without Windows SEH: nothing, unless a simulator test turns its stand-in on (sim())
 struct SimMods {
     bool on = false;
     uint32_t kit = 0;
