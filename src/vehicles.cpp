@@ -1019,6 +1019,7 @@ int buildOptions() {
     // keep their rows' remembered values under vehicle_options.
     int id = ui::create("Vehicle", "vehicle_options");
     const int speedo = speedometer::buildMenu();
+    const int engineM = vengine::build();
     const int shop = vshop::buildMenu();
     const int wheels = vshop::wheelsMenu();
     const int saved = vsaved::buildMenu();
@@ -1062,6 +1063,7 @@ int buildOptions() {
             Vehicle v = needVehicle();
             if (v.valid()) { repair(v); util::notify("Vehicle repaired"); }
         })
+        .link("Engine", engineM, "Start or stop the engine, repair it separately and manage ignition on exit.")
         .action("Flip Upright", "Puts the vehicle back on its wheels.", [] {
             Vehicle v = needVehicle();
             if (!v.valid()) return;
@@ -1192,6 +1194,7 @@ int buildOptions() {
 }
 
 void tick(double now) {
+    vengine::tick();
     vtrackers::tick(now);
     vnokey::tick(now);
     vfuel::tick(now);
