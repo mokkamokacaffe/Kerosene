@@ -9,7 +9,7 @@ namespace vseats {
 namespace {
 using namespace targeting;
 int page = -1, seats = -1, targetPage = -1, kicks = -1, railKicks = -1;
-int rangeIndex, metroSide = 1, aimMode;
+int rangeIndex, metroSide = 1, aimMode, metroMode = 1;
 bool showDot = true, showFrame = true, exactBands;
 bool snap() { return aimMode != 0; }
 TargetInfo targetInfo;
@@ -1163,8 +1163,13 @@ void enterAisle(const AisleExit& a) {
             continue;
         }
         ENTITY::SET_ENTITY_COORDS_NO_OFFSET(p, target, FALSE, FALSE, FALSE, -1.f);
-        if (a.subway && railtrial::metroReceipt(car))
-            util::notify("Face a side door or the cab for Y controls.");
+        if (a.subway) {
+            if (ui::settings.experimental) railPassage::enteredAisle(p, car);
+            if (railtrial::metroReceipt(car)) {
+                if (metroMode == 1) util::notify("Face a side door or the cab for Y controls.");
+                else util::notify("Native Y at doors. Change mode in Railway Research.");
+            }
+        }
         util::log("RAIL EXIT %s standing requested local=%.2f,%.2f,%.2f residual=%.2fm",
                   a.subway ? "metro" : "coach", local.x, local.y, local.z, distance(pos(p), target));
         return;
@@ -1281,7 +1286,7 @@ MetroDoor findDoor(Ped p) {
     const int index = metroExit::doorway(y);
     // Keep NPC service doors native. Only assist a verified local metro
     // with its complete formation at rest, including for an already open door.
-    const unsigned id = railtrial::metroReceipt(car, false, true);
+    const unsigned id = metroMode == 1 ? railtrial::metroReceipt(car, false, true) : 0;
     if (!id) {
         if (index >= 0 && metroExit::doorway(q.y) == index)
             prompt.nativeAim = {p, car, side, y, {}, 0, index};
@@ -1482,6 +1487,7 @@ void drawExit() {
 int kickMenu() { return kicks; }
 int railKickMenu() { return railKicks; }
 int& railExitSide() { return metroSide; }
+int& metroDoorInput() { return metroMode; }
 
 void logMarker() {
     if (!supported()) return report("Seat controls unavailable");
@@ -1495,12 +1501,15 @@ WORD roadPad(WORD down, WORD fresh, WORD blocked, double now, bool enabled, bool
     WORD scope = 0;
     Ped p{}, driver{};
     Vehicle v{}, t{};
+    bool nearMetro = false, assistedMetro = false;
     const bool suppressY = railPress;
     railPress = railPress && (down & y);
     if (enabled && supported() && pads::cameraPadKept() && !busy()) {
         p = game::me();
         if (alive(p)) v = game::vehicle();
     }
+    railPassage::observeY(p.valid() && !(blocked & y) && !ui::hidden() && ui::settings.experimental,
+                          (down & y) != 0, now);
     // A cue hidden after a stall cannot arm a new tap. Never reuse an
     // earlier press across a time discontinuity either.
     const bool cueCurrent = now >= prompt.scanAt - .16 && now <= prompt.scanAt + .15;
@@ -1522,11 +1531,14 @@ WORD roadPad(WORD down, WORD fresh, WORD blocked, double now, bool enabled, bool
         // Never grant an exit or a seat move via this wider query.
         bool passengerArea = false;
         const Vehicle interior = onFootY ? interiorTarget(p, true, &passengerArea) : Vehicle{};
-        if (interior.valid() && !suppressY && !prompt.cabTap.armed) {
+        nearMetro = passengerArea;
+        if (interior.valid() && !suppressY && !prompt.cabTap.armed && ui::settings.experimental) {
             const auto& aim = prompt.nativeAim;
-            const bool assistedMetro = railtrial::metroReceipt(interior, false, true);
+            assistedMetro = metroMode == 1 && railtrial::metroReceipt(interior, false, true);
             if (!doorInput && !assistedMetro && aim.player == p && aim.car == interior && aim.side)
                 vdoors::yieldMetroDoor(interior, aim.side, aim.index);
+            vdoors::watchMetroExit(interior, doorInput);
+            railPassage::beginMetro(p, interior, doorInput, now);
         }
         // On foot, Y follows the camera independently of the menu's targeting mode.
         if (!passengerArea && !doorInput && !prompt.cabTap.armed && onFootY && !rideOf(p, true).valid() &&
@@ -1593,6 +1605,9 @@ WORD roadPad(WORD down, WORD fresh, WORD blocked, double now, bool enabled, bool
     const WORD consumed = WORD(tap.hide | (cabInput || doorInput ? y : 0));
     hide |= consumed;
     pass &= WORD(~consumed);
+    if (nearMetro && ui::settings.experimental)
+        util::log("RAIL INPUT mode=%s overlay=%d hidden=%d replay=%d", assistedMetro ? "assisted" : "native",
+                  int(doorInput), int((hide & y) != 0), int((pass & y) != 0));
     return consumed;
 }
 
@@ -1698,7 +1713,7 @@ void railStop() {
     motion = {v, p, ++marker};
     logMotion("BEFORE_STOP");
     VEHICLE::SET_TRAIN_SPEED(v, 0.f);
-    report("Rail stop requested.");
+    report("Rail stop requested. Sampling for 10 seconds.");
 }
 
 void draw() {
@@ -1769,6 +1784,7 @@ void reset() {
     preview = railRide = {};
     previewIn = scanIn = refreshIn = 0;
     metroSide = 1;
+    metroMode = 1;
     aimMode = rangeIndex = 0;
     showDot = showFrame = true;
     exactBands = false;

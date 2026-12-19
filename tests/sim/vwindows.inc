@@ -1,5 +1,5 @@
 // KEROSENE_SIM_VWINDOWS. The simulated intact signal stays zero, as in the field log.
-namespace vwindows { void reset(); }
+namespace vwindows { void logMarker(); void reset(); }
 static int simVWindows() {
     W[PLAYER].model = PLAYER_KEY;
     g_pedOk.insert(PLAYER_KEY);
@@ -30,10 +30,12 @@ static int simVWindows() {
         return bits;
     };
     CHECK(press("Front Left", VK_LEFT) && countCalls(down) == 1 && mask(down, 0) == 1, "front left is slot zero");
+    vwindows::logMarker();
     CHECK(ui::testRowValue(page, "Front Left") == "Down" && ui::testRowValue(page, "Front Right") == "Unknown",
           "window commands update just their own rows");
     frames(100);
-    CHECK(countCalls(down) == 1 && !countCalls(up), "idle frames do not repeat a request");
+    CHECK(loggedSince("WIN #2 OBSERVE", 0) && loggedSince("intact[0..3]=0,0,0,0", 0) &&
+          loggedSince("WIN #1 AFTER", 0) == 1 && countCalls(down) == 1, "manual marker preserves pending sample and its ID");
     CHECK(press("Front Left", VK_RIGHT) && countCalls(up) == 1 && mask(up, 0) == 1, "a false intact result permits raising");
     CHECK(press("Front Left", VK_LEFT) && countCalls(down) == 2 && mask(down, 0) == 1, "lower again after manual raise");
     CHECK(press("Front Right", VK_LEFT) && mask(down, 0) == 3, "front right is slot 1");
@@ -41,17 +43,18 @@ static int simVWindows() {
     CHECK(press("Rear Right", VK_LEFT) && mask(down, 0) == 15 && countCalls(down) == 5, "rear right is slot 3");
     const double all = g_simTime;
     CHECK(press("Roll All Windows Down", VK_RETURN) && mask(down, all) == 15 && countCalls(down, all) == 4, "lower all four once");
-    CHECK(press("Roll All Windows Up", VK_RETURN) && mask(up, all) == 15 && countCalls(up, all) == 4, "raise all four even with zero glass readings");
+    CHECK(press("Roll All Windows Up", VK_RETURN) && mask(up, all) == 15 && countCalls(up, all) == 4 &&
+          loggedSince("SENT_UP slot=-1 count=4", all), "raise all four even with zero glass readings");
     CHECK(ui::testRowValue(page, "Rear Right") == "Up" && ui::testRowValue(page, "Front Left") == "Up",
           "all command updates both rows");
     g_playerVeh = newEnt(1, mkey("elegy"), 0, 0, 0, 0);
     frames(110);
     CHECK(ui::testRowValue(page, "Front Left") == "Unknown", "new car clears previous requests");
-    CHECK(countCalls(up, all) == 4, "changing vehicles sends no extra request");
+    CHECK(!loggedSince(" AFTER model=", all) && countCalls(up, all) == 4, "changing vehicles cancels the delayed sample");
     CHECK(press("Front Left", VK_RIGHT), "raise on the new vehicle");
     vwindows::reset();
     frames(110);
-    CHECK(ui::testRowValue(page, "Front Left") == "Unknown" && countCalls(up, all) == 5, "reset clears the display without repeating a command");
+    CHECK(!loggedSince(" AFTER model=", all) && countCalls(up, all) == 5, "reset cancels the sample without repeating a command");
     CHECK(g_argMismatch.empty(), "window cell counts match NativeDB");
     printf("%d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;

@@ -4,6 +4,7 @@
 #include "kerosene.h"
 #include "vehicle_input.h"
 #include "rail_checks.h"
+#include "metro_pair.h"
 #include <algorithm>
 #include <array>
 
@@ -24,7 +25,7 @@ struct Door {
 
 Door doors[] = {{0, "Front Left"}, {2, "Front Right"}, {1, "Rear Left"},
                 {3, "Rear Right"}, {4, "Hood"}, {5, "Trunk / Cargo"}};
-int page = -1, railPage = -1;
+int page = -1, railPage = -1, setupPage = -1;
 int allMode = Auto, reported = -1;
 int groupsPage = -1, rolesPage = -1;
 enum Role { Front, Back, Cargo, Equipment, Bonnet, RoleCount };
@@ -442,8 +443,10 @@ DoorLayout operatorLayout(Vehicle car, int reported) {
     if (reported == 4 && coach && model == coach) return DoorLayout::Coach;
     return DoorLayout::Unknown;
 }
+struct Map { Vehicle car; int sides[maxPanels]{}; };
+std::vector<Map> mappings;
 Vehicle anchor, viewed;
-int railSide;
+int testSlot, choices[maxPanels], railSide;
 double nextRailPoll;
 struct Held {
     Vehicle car;
@@ -452,11 +455,131 @@ struct Held {
 std::vector<Held> holds;
 std::vector<Vehicle> scope;
 
-int sideOf(Vehicle, int id, DoorLayout preset = DoorLayout::Unknown) {
-    return railChecks::panelSide(preset, id);
+const char* sideName(int side) { return side < 0 ? "Left" : side > 0 ? "Right" : "Unassigned"; }
+int sideOf(Vehicle car, int id, DoorLayout preset = DoorLayout::Unknown) {
+    for (const Map& m : mappings) if (m.car == car && m.sides[id]) return m.sides[id];
+    // Reuse local panel labels only when matching coaches agree.
+    const auto model = game::modelOf(car);
+    if (!model) return 0;
+    int shared = 0;
+    for (const Map& m : mappings) {
+        if (!m.sides[id] || !railway::train(m.car) || game::modelOf(m.car) != model) continue;
+        if (shared && shared != m.sides[id]) return 0;
+        shared = m.sides[id];
+    }
+    return shared ? shared : railChecks::panelSide(preset, id);
+}
+
+// End doors. A count isn't a maximum key. Keep the four additional
+// presence lookups separate from the indexed panel UI. readPanel rejects
+// absent keys before querying damage or angle. No brute-force open calls.
+metroPair::Map partners;
+struct PairWatch {
+    Ped ped;
+    Vehicle car;
+    int slot{}, side{};
+    unsigned receipt{};
+    double start{}, next{}, deadline{};
+    metroPair::Trace trace;
+    bool requested{}, compared{};
+    unsigned before{}, after{}, opened{}, sent{};
+};
+PairWatch pairWatch{};
+struct TrialClose { Vehicle car; unsigned receipt{}, mask{}; };
+TrialClose trialClose[4]{};
+
+metroPair::Frame readLeaves(Vehicle car) {
+    metroPair::Frame frame{};
+    for (int i = 0; i < 16; ++i) {
+        const auto state = positionOf(angleOf(car, i));
+        if (state == Position::Missing) continue;
+        frame.valid |= 1u << i;
+        if (state == Position::Ajar) frame.moving |= 1u << i;
+        if (state == Position::Open) frame.open |= 1u << i;
+    }
+    return frame;
+}
+
+bool pairContext(const PairWatch& w) {
+    return ui::settings.experimental && !ui::isOpen() && !ui::hidden() && supported() &&
+           game::me() == w.ped && game::exists(w.ped) && railway::train(w.car) &&
+           operatorLayout(w.car, countDoors(w.car)) == DoorLayout::Metro &&
+           (!w.receipt || (railway::stopped(w.car) && vseats::metroInterior() == w.car));
+}
+
+void tickPair(double now) {
+    auto& w = pairWatch;
+    if (!w.car.valid()) return;
+    const double age = now - w.start;
+    if (!(age >= 0. && age <= 4.65) || ui::isOpen() || !ui::settings.experimental) { w = {}; return; }
+    if (now < w.next) return;
+    if (!pairContext(w)) { w = {}; return; }
+    w.next = now + .12;
+    const auto f = readLeaves(w.car);
+    w.trace.add(f);
+    if (w.trace.bad) { w = {}; return; }
+    if (!w.compared || w.sent) return;
+    if (!w.receipt) {
+        // The native animation can finish just after the width scan.
+        if (f.moving && now < w.deadline) return;
+        const auto mask = w.trace.native(f, w.before, w.after, w.opened);
+        const bool matched = mask && partners.observe(w.slot, mask, f.valid);
+        util::log("RAIL PARTNER native slot=%d valid=%04X change=%04X together=%04X open=%04X width=%02X key=%d accepted=%d",
+                  w.slot, f.valid, w.trace.changed, w.trace.simultaneous, f.open, w.opened, metroPair::key(mask), int(matched));
+        w = {};
+        return;
+    }
+    // A completed local hold opened only the known leaf. A key that
+    // aliases that leaf would already have moved, disqualifying the trial.
+    const unsigned partner = partners.lookup(w.slot, f.valid, false);
+    if (now > w.deadline || !partner || (f.open & partner) || !w.requested || !w.trace.half(f, w.before, w.after, w.opened) ||
+        !canToggleRailSide() || sideOf(w.car, w.slot, DoorLayout::Metro) != w.side ||
+        railtrial::metroReceipt(w.car, false, true) != w.receipt) {
+        util::log("RAIL PARTNER withheld slot=%d spawnId=%u key=%d change=%04X width=%02X requested=%d",
+                  w.slot, w.receipt, metroPair::key(partner), w.trace.changed, w.opened, int(w.requested));
+        w = {};
+        return;
+    }
+    w.sent = partner;
+    trialClose[w.slot] = {w.car, w.receipt, partner};
+    VEHICLE::SET_VEHICLE_DOOR_OPEN(w.car, metroPair::key(partner), FALSE, FALSE);
+    util::log("RAIL PARTNER trial slot=%d spawnId=%u key=%d width=%02X", w.slot, w.receipt, metroPair::key(partner), w.after);
+}
+
+// Side selection and reversal have already been resolved to primary keys.
+// Even a proven mapping never confers write authority on an NPC metro.
+bool pairedCommand(Vehicle car, unsigned mask, bool open, bool query = false) {
+    unsigned possible = 0;
+    for (int i = 0; i < 4; ++i)
+        if ((mask & (1u << i)) && (partners.slots[i].verified || (!open && trialClose[i].car == car)))
+            possible |= 1u << i;
+    if (!possible || !ui::settings.experimental || !canToggleRailSide()) return false;
+    const unsigned receipt = railtrial::metroReceipt(car, false, true);
+    if (!receipt) return false;
+    const auto f = readLeaves(car);
+    bool sent = false;
+    for (int i = 0; i < 4; ++i) {
+        if (!(possible & f.valid & (1u << i)) || sideOf(car, i, DoorLayout::Metro) != railChecks::metroPanelSide(i)) continue;
+        unsigned partner = partners.lookup(i, f.valid);
+        auto& trial = trialClose[i];
+        if (!open && trial.car == car && trial.receipt == receipt) partner = trial.mask;
+        if (!(f.valid & partner)) continue;
+        const bool active = ((f.moving | f.open) & partner) != 0;
+        if (query) {
+            if (active) return true;
+            continue;
+        }
+        if (open && !active) VEHICLE::SET_VEHICLE_DOOR_OPEN(car, metroPair::key(partner), FALSE, FALSE);
+        else if (!open && active) VEHICLE::SET_VEHICLE_DOOR_SHUT(car, metroPair::key(partner), FALSE);
+        else continue;
+        util::log("RAIL PARTNER operator spawnId=%u slot=%d key=%d open=%d", receipt, i, metroPair::key(partner), int(open));
+        sent = true;
+    }
+    return sent;
 }
 
 void releaseRail() {
+    pairWatch = {};
     if (!holds.empty()) util::log("vehicle-doors: released carriage holds");
     holds.clear();
     scope.clear();
@@ -471,7 +594,17 @@ void checkRide() {
     const Vehicle ride = doorRide();
     if (ride == anchor) return;
     releaseRail();
-    railSide = 0;
+    // A seat transfer within one verified formation keeps assignments for
+    // its remaining cars. Never carry over a command or an unrelated map.
+    if (ride.valid() && anchor.valid() && !mappings.empty()) {
+        const auto cars = railway::formation(ride);
+        if (std::find(cars.begin(), cars.end(), anchor) != cars.end()) {
+            mappings.erase(std::remove_if(mappings.begin(), mappings.end(), [&](const Map& item) {
+                return std::find(cars.begin(), cars.end(), item.car) == cars.end();
+            }), mappings.end());
+        } else mappings.clear();
+    } else mappings.clear();
+    if (mappings.empty()) railSide = 0;
     anchor = ride;
 }
 
@@ -488,12 +621,111 @@ bool canTest(Vehicle car) {
     return true;
 }
 
-// Convert car sides into the driver’s frame, including reversed carriages.
+// Assignments are stored in the model's own frame. Both Diagnostics and the
+// operator face the lead, even with a reversed carriage selected.
 int orientation(Vehicle car, Vehicle lead) {
     if (car == lead) return 1;
     if (!game::nativeOk(0x91D0AAF83DCF226Aull)) return 0;
     const float facing = std::cos(game::heading(car) - game::heading(lead));
     return facing > .7f ? 1 : facing < -.7f ? -1 : 0;
+}
+
+Map& panelMap(Vehicle car) {
+    for (Map& map : mappings) if (map.car == car) return map;
+    mappings.push_back({car});
+    return mappings.back();
+}
+
+void learnOpen(Vehicle car, Vehicle lead, int side) {
+    if (!canTest(car)) return;
+    const auto cars = railway::orderedCars();
+    if (cars.empty() || cars.front() != lead || !std::all_of(cars.begin(), cars.end(), railway::stopped))
+        return util::notify("Check the train and wait for it to stop.");
+    const int local = side * orientation(car, lead);
+    if (!local) return util::notify("Wait for the carriage to align with the lead.");
+    const auto model = game::modelOf(car);
+    std::array<bool, maxPanels> open{};
+    int count = 0, closedCount = 0;
+    for (int id = 0, end = slotLimit(car); id < end; ++id) {
+        const Position pos = positionOf(angleOf(car, id));
+        if (pos == Position::Ajar) return util::notify("Wait for the doors to finish moving.");
+        if (pos == Position::Closed) ++closedCount;
+        if (pos != Position::Open) continue;
+        for (const Map& m : mappings) {
+            if (m.sides[id] != -local || !railway::train(m.car)) continue;
+            if (m.car == car || (model && game::modelOf(m.car) == model))
+                return util::notify("An open panel is assigned to the other side.");
+        }
+        open[id] = true;
+        ++count;
+    }
+    if (!count || !closedCount) return util::notify("Open just one side and leave the other closed.");
+    releaseRail();
+    Map& map = panelMap(car);
+    for (int id = 0; id < maxPanels; ++id) if (open[id]) map.sides[id] = local;
+    util::log("RAIL doors learned model=%016llX side=%d local=%d panels=%d",
+              (unsigned long long)model, side, local, count);
+    util::notify("Learned %d panels on the %s side", count, sideName(side));
+    ui::refresh();
+}
+
+void buildSetup(ui::Menu& m) {
+    checkRide();
+    railway::diagnosticCarRow(m);
+    m.action("Log Door States", "Record every car and panel, including unavailable slots.", logMarker);
+    const Vehicle car = viewed = railway::selected();
+    if (!supported() || !railway::train(car)) {
+        m.info("Select a carriage", "Use Trains & Railway > Carriage Management.");
+        return;
+    }
+    const auto cars = railway::orderedCars();
+    if (cars.empty()) return;
+    const Vehicle lead = cars.front();
+    const int facing = orientation(car, lead);
+    const char* learn = "Face the lead. Only this side should be open on the selected car. Matching cars share assignments.";
+    m.action("Learn Open as Left", learn, [car, lead] { learnOpen(car, lead, -1); })
+     .action("Learn Open as Right", learn, [car, lead] { learnOpen(car, lead, 1); });
+    const auto preset = operatorLayout(car, countDoors(car));
+    testSlot = std::min(testSlot, slotLimit(car)-1);
+    m.integer("Test Slot", &testSlot, 0, slotLimit(car)-1, 1, "%d", "Choose a slot listed below.")
+     .action("Toggle Test Panel", "Release manual holds and test one panel on this carriage while stopped.", [car] {
+         if (!canTest(car)) return;
+         if (testSlot >= slotLimit(car)) return ui::refresh();
+         const auto consist = railway::carriages();
+         const auto found = std::find(consist.begin(), consist.end(), car);
+         if (found == consist.end()) return ui::refresh();
+         const auto panel = readPanel(car, testSlot);
+         const float angle = panel.angle;
+         util::log("vehicle-doors: test car=%d/%d model=%016llX slot=%d status=%s requested=%s",
+                   int(found - consist.begin()) + 1, int(consist.size()), (unsigned long long)game::modelOf(car),
+                   testSlot, panel.status, angle < 0.f ? "none" : angle <= .01f ? "open" : "shut");
+         if (angle < 0.f) return util::notify("This slot has no operable panel.");
+         releaseRail();
+         if (angle <= .01f) VEHICLE::SET_VEHICLE_DOOR_OPEN(car, testSlot, FALSE, FALSE);
+         else VEHICLE::SET_VEHICLE_DOOR_SHUT(car, testSlot, FALSE);
+     });
+    if (!facing) {
+        m.info("Check alignment", "Wait for the carriage to align with the lead.");
+        return;
+    }
+    for (int id = 0, end = slotLimit(car); id < end; ++id) {
+        if (angleOf(car, id) < 0.f) continue;
+        const int side = facing * sideOf(car, id);
+        choices[id] = side < 0 ? 1 : side > 0 ? 2 : 0;
+        const int automatic = facing * railChecks::panelSide(preset, id);
+        const char* fallback = automatic < 0 ? "Auto (Left)" : automatic > 0 ? "Auto (Right)" : "Unassigned";
+        m.list(util::fmt("Slot %d", id), &choices[id], {fallback, "Left", "Right"},
+               "Face the lead. Matching cars share assignments. Assign both halves to one side.", [id, car, lead, facing] {
+            if (!canTest(car)) return ui::refresh();
+            const auto currentCars = railway::orderedCars();
+            if (currentCars.empty() || currentCars.front() != lead || orientation(car, lead) != facing ||
+                id >= slotLimit(car) || angleOf(car, id) < 0.f) return ui::refresh();
+            releaseRail();
+            const int next = choices[id] == 1 ? -1 : choices[id] == 2 ? 1 : 0;
+            panelMap(car).sides[id] = facing * next;
+            ui::refresh();
+        });
+    }
 }
 
 // Use the measured state for a menu-independent tap. If the side is mixed,
@@ -504,6 +736,7 @@ bool anyOpen(const std::vector<Vehicle>& targets, Vehicle lead, int side) {
         if (!local) continue;
         const int reported = countDoors(car);
         const auto preset = operatorLayout(car, reported);
+        if (preset == DoorLayout::Metro && pairedCommand(car, local < 0 ? 3u : 12u, false, true)) return true;
         const auto held = std::find_if(holds.begin(), holds.end(), [car](const Held& h) { return h.car == car; });
         for (int id = 0, end = slotLimit(reported); id < end; ++id) {
             if (sideOf(car, id, preset) != local) continue;
@@ -518,6 +751,7 @@ bool anyOpen(const std::vector<Vehicle>& targets, Vehicle lead, int side) {
 
 void request(Vehicle selected, int side, bool open, bool toggle = false) {
     if (!canTest(selected)) return;
+    pairWatch = {};
     const auto targets = railway::doorTargets();
     if (targets.empty()) return util::notify("Check your carriage and select it again.");
     if (!std::all_of(targets.begin(), targets.end(), railway::stopped))
@@ -527,7 +761,7 @@ void request(Vehicle selected, int side, bool open, bool toggle = false) {
     if (scope != targets) releaseRail();
     if (toggle) {
         open = !anyOpen(targets, cars.front(), side);
-        util::log("RAIL DPAD side=%s request=%s targets=%d", side < 0 ? "Left" : "Right", open ? "open" : "close", int(targets.size()));
+        util::log("RAIL DPAD side=%s request=%s targets=%d", sideName(side), open ? "open" : "close", int(targets.size()));
     }
     scope = targets;
     int eligible = 0, affected = 0;
@@ -559,12 +793,16 @@ void request(Vehicle selected, int side, bool open, bool toggle = false) {
             d = {id, "Panel", positionOf(angle), open ? ForceOpen : ForceClosed};
             selectMode(car, d, angle, false);
         }
+        if (mask && preset == DoorLayout::Metro) pairedCommand(car, mask, open);
+        // One selected car suffices for the independent width trace.
+        if (car == selected && mask && preset == DoorLayout::Metro)
+            railPassage::watchPairs(car, local, open, toggle && car == cars.front());
         affected += eligible > before;
         util::log("RAIL doors target=%d model=%016llX side=%d open=%d panels=%d reported=%d local=%d preset=%d mask=%03X",
                   ordinal, (unsigned long long)game::modelOf(car),
                   side, open, eligible - before, reported, local, int(preset), mask);
     }
-    if (!eligible) util::notify(side ? "This carriage has no available doors on that side." : "No working doors found.");
+    if (!eligible) util::notify(side ? "Use Diagnostics > Rail Door Panels to assign sides." : "No operable door slots.");
     else util::notify("Doors requested on %d of %d carriages", affected, int(targets.size()));
 }
 
@@ -585,15 +823,55 @@ void buildRail(ui::Menu& m) {
         return std::to_string(n);
     })
      .list("Side", &railSide, {"All", "Left", "Right"},
-           "Choose a side as you face the front of the train.").noSave()
+           "Face the lead. Metro and AML passenger coach sides are automatic. Adjust in Diagnostics > Rail Door Panels.").noSave()
      .action("Open Doors", "Open the chosen side on the targeted carriages while stopped.", [command] { command(true); })
      .action("Close Doors", "Close the chosen side on the targeted carriages while stopped.", [command] { command(false); })
      .action("Release Door Control", "Stop manual corrections. Holds also end when the train moves.", releaseRail);
 }
 
+// A native exit may move panels that operator controls cannot see. Sample
+// the original car briefly after Y, even if the player has stepped off it.
+struct ExitSample {
+    Vehicle car{};
+    double start{}, next{};
+    int reported = -1;
+    unsigned readable{}, moving{}, open{};
+    Ped observer{};
+} exitSample;
+
+void sampleExit(double now) {
+    auto& sample = exitSample;
+    if (!sample.car.valid() || (now >= sample.start && now < sample.next)) return;
+    const double elapsed = now - sample.start;
+    if (!(elapsed >= 0. && elapsed <= 3.5) || !ui::settings.experimental || !supported() ||
+        game::me() != sample.observer || !game::exists(sample.observer) ||
+        !railway::train(sample.car) || game::modelOf(sample.car) != util::modelKey("metrotrain2")) {
+        sample = {};
+        return;
+    }
+    const int reported = countDoors(sample.car);
+    unsigned readable = 0, moving = 0, open = 0;
+    for (int id = 0, end = slotLimit(reported); id < end; ++id) {
+        const float angle = angleOf(sample.car, id);
+        const auto state = positionOf(angle);
+        if (state == Position::Ajar)
+            util::log("RAIL EXIT moving t=%.2f slot=%d angle=%.3f", elapsed, id, angle);
+        if (state == Position::Missing) continue;
+        readable |= 1u << id;
+        if (state == Position::Ajar) moving |= 1u << id;
+        if (state == Position::Open) open |= 1u << id;
+    }
+    if (!sample.next || reported != sample.reported || readable != sample.readable ||
+        moving != sample.moving || open != sample.open || elapsed >= 3.)
+        util::log("RAIL EXIT panels t=%.2f reported=%d readable=%03X ajar=%03X open=%03X",
+                  elapsed, reported, readable, moving, open);
+    sample = {sample.car, sample.start, now + .15, reported, readable, moving, open, sample.observer};
+    if (elapsed >= 3.) sample = {};
+}
+
 void railTick(double now) {
-    const bool visible = ui::isOpen() && ui::currentMenu() == railPage;
-    if ((!visible && holds.empty()) || now < nextRailPoll) return;
+    const bool visible = ui::isOpen() && (ui::currentMenu() == railPage || ui::currentMenu() == setupPage);
+    if ((!visible && mappings.empty() && holds.empty()) || now < nextRailPoll) return;
     nextRailPoll = now + .1;
     checkRide();
     if (visible && viewed != railway::selected()) ui::refresh();
@@ -625,6 +903,63 @@ void toggleRailSide(Vehicle cab, int side) {
     request(railway::selected(), side, false, true);
 }
 
+void logCabPanels(Vehicle car) {
+    if (!supported() || !railway::stopped(car) || game::modelOf(car) != util::modelKey("train")) {
+        util::log("RAIL PASSAGE cab panels unavailable");
+        return;
+    }
+    const auto a = readPanel(car, 0), b = readPanel(car, 2);
+    const int lock = game::nativeOk(0xB0DB962C379802EBull) ? VEHICLE::GET_VEHICLE_DOOR_LOCK_STATUS(car) : -1;
+    util::log("RAIL PASSAGE cab slot0=%.3f/%s slot2=%.3f/%s lock=%d", a.angle, a.status, b.angle, b.status, lock);
+}
+
+void beginPair(Ped p, Vehicle car, int side, int door, unsigned id, bool overlay, double start) {
+    auto& w = pairWatch;
+    w = {};
+    const int slot = metroPair::primary(side, door);
+    if (slot < 0 || (id != 0) != overlay) return;
+    w.ped = p;
+    w.car = car;
+    w.slot = slot;
+    w.side = side;
+    w.receipt = id;
+    w.start = start;
+    w.next = start + .12;
+    if (!pairContext(w)) { w = {}; return; }
+    const auto f = readLeaves(car);
+    w.trace.begin(slot, f);
+    util::log("RAIL PARTNER start slot=%d spawnId=%u valid=%04X extras=%04X open=%04X baseline=%d",
+              slot, id, f.valid, f.valid & metroPair::extra, f.open, int(!w.trace.bad));
+    if (w.trace.bad) w = {};
+}
+
+void pairProfile(Vehicle car, double start, unsigned before, unsigned after, unsigned opened) {
+    auto& w = pairWatch;
+    if (!w.car.valid() || w.car != car || w.start != start || w.compared || !pairContext(w)) return;
+    w.before = before;
+    w.after = after;
+    w.opened = opened;
+    w.compared = true;
+    w.next = 0.;
+    w.deadline = util::now() + (w.receipt ? .12 : .48);
+}
+
+void pairResult(Vehicle car, double start, unsigned clear, unsigned opened) {
+    auto& w = pairWatch;
+    if (!w.sent || w.car != car || w.start != start || !pairContext(w)) return;
+    const auto f = readLeaves(car);
+    w.trace.add(f);
+    const bool match = railtrial::metroReceipt(car, false, true) == w.receipt &&
+                       partners.lookup(w.slot, f.valid, false) == w.sent;
+    const bool proven = match && w.trace.complete(f, w.sent) && metroPair::wide(opened & clear);
+    auto& entry = partners.slots[w.slot];
+    if (proven) entry.verified = true;
+    else if (match) entry.conflict = true;
+    util::log("RAIL PARTNER result slot=%d spawnId=%u key=%d width=%02X->%02X change=%04X verified=%d",
+              w.slot, w.receipt, metroPair::key(w.sent), w.after, clear, w.trace.changed, int(proven));
+    w = {};
+}
+
 // Stop correcting the one doorway requested by the passenger. No
 // vehicle command, lock change, or controller injection is involved.
 void yieldMetroDoor(Vehicle car, int side, int index) {
@@ -643,6 +978,17 @@ void yieldMetroDoor(Vehicle car, int side, int index) {
         util::log("RAIL NATIVE yield side=%d door=%d released=%03X", side, index, released);
 }
 
+void watchMetroExit(Vehicle car, bool overlay) {
+    pairWatch = {};
+    // Observation is independent of the stopped-only commands and exit overlay.
+    if (!ui::settings.experimental || !railway::train(car) || game::modelOf(car) != util::modelKey("metrotrain2")) return;
+    const double now = util::now();
+    util::log("RAIL EXIT Y overlay=%d", int(overlay));
+    exitSample = {car, now};
+    exitSample.observer = game::me();
+    sampleExit(now);
+}
+
 void recoverAfterReload() {
     util::Ini ini;
     if (!ini.load(util::dataDir() + L"state.ini")) return;
@@ -657,11 +1003,17 @@ void recoverAfterReload() {
 
 int railMenu() {
     if (railPage >= 0) return railPage;
+    setupPage = ui::create("Rail Door Panels");
+    ui::get(setupPage).noSearch = true;
+    ui::get(setupPage).remember = false;
+    ui::get(setupPage).rebuild = buildSetup;
     railPage = ui::create("Carriage Doors");
     ui::get(railPage).remember = false;
     ui::get(railPage).rebuild = buildRail;
     return railPage;
 }
+
+int railDiagnostics() { railMenu(); return setupPage; }
 
 int buildLights() {
     const int id = ui::create("Headlights");
@@ -688,10 +1040,39 @@ int build() {
 }
 
 void logMarker() {
-    const Vehicle car = current(game::me());
-    if (!car.valid()) return;
-    for (const auto& d : doors)
-        if (d.position != Position::Missing) report(car, d, "snapshot", angleOf(car, d.slot));
+    if (!supported()) return;
+    checkRide();
+    const Vehicle car = anchor.valid() ? railway::selected() : current(game::me());
+    if (anchor.valid()) {
+        // Keep numbering identical to Choose Carriage even when the player is in a coach.
+        const auto cars = railway::carriages();
+        const auto ordered = railway::orderedCars();
+        if (cars.empty()) return util::notify("Select an available vehicle or carriage first.");
+        for (int i = 0; i < int(cars.size()); ++i) {
+            const Vehicle v = cars[i];
+            if (!railway::train(v)) continue;
+            const int reported = countDoors(v);
+            const auto preset = operatorLayout(v, reported);
+            const int facing = ordered.empty() ? 0 : orientation(v, ordered.front());
+            util::log("vehicle-doors: snapshot car=%d/%d model=%016llX selected=%d reported=%d preset=%d facing=%d",
+                      i + 1, int(cars.size()), (unsigned long long)game::modelOf(v), int(v == car),
+                      reported, int(preset), facing);
+            for (int id = 0, end = slotLimit(reported); id < end; ++id) {
+                const auto panel = readPanel(v, id);
+                util::log("vehicle-doors: snapshot car=%d slot=%d side=%s angle=%.3f status=%s",
+                          i + 1, id, sideName(facing * sideOf(v, id, preset)), panel.angle, panel.status);
+            }
+        }
+        return util::notify("Door states sent to ViceHook.log");
+    }
+    if (!game::exists(car) || railway::train(car)) return util::notify("Select an available vehicle or carriage first.");
+    util::log("vehicle-doors: snapshot model=%016llX rail=0 reported=%d preset=0",
+              (unsigned long long)game::modelOf(car), countDoors(car));
+    for (const Door& d : doors) {
+        if (sameVehicle() && car == vehicle) report(car, d, "snapshot", angleOf(car, d.slot));
+        else util::log("vehicle-doors: snapshot slot=%d angle=%.3f", d.slot, angleOf(car, d.slot));
+    }
+    util::notify("Door states sent to ViceHook.log");
 }
 
 // Preflight the complete local group before making a single change. A
@@ -707,6 +1088,14 @@ static unsigned closedMetroLeaves(Vehicle car, int side, int door) {
         const auto state = positionOf(angleOf(car, id));
         if (state == Position::Missing || state == Position::Ajar) return 0;
         if (state == Position::Closed) closed |= 1u << id;
+    }
+    // Once a pair is proven, either half may already be open.
+    const int slot = metroPair::primary(side, door);
+    if (slot >= 0 && partners.slots[slot].verified && railtrial::metroReceipt(car, false, true)) {
+        const auto f = readLeaves(car);
+        const auto other = partners.lookup(slot, f.valid);
+        if (other && (f.moving & other)) return 0;
+        closed |= other & ~f.open;
     }
     return closed;
 }
@@ -727,6 +1116,15 @@ bool openMetroDoor(Vehicle car, int side, int door, unsigned receipt) {
             if (group & (1u << i)) h.panels[i].mode = Auto;
     for (int i = 0; i < 12; ++i)
         if (closed & (1u << i)) VEHICLE::SET_VEHICLE_DOOR_OPEN(car, i, FALSE, FALSE);
+    if (door != 1) {
+        const int other = metroPair::key(closed & metroPair::extra);
+        if (other >= 0) VEHICLE::SET_VEHICLE_DOOR_OPEN(car, other, FALSE, FALSE);
+        auto& w = pairWatch;
+        if (w.car == car && w.receipt == receipt && w.slot == metroPair::primary(side, door)) {
+            if (other >= 0 || partners.slots[w.slot].verified) w = {};
+            else w.requested = true;
+        }
+    }
     util::log("RAIL OPEN request spawnId=%u side=%d door=%d group=%03X sent=%03X", receipt, side, door, group, closed);
     return true;
 }
@@ -781,10 +1179,14 @@ void group(Vehicle car, int side, bool open) {
 }
 
 void reset() {
+    partners = {};
+    for (auto& trial : trialClose) trial = {};
+    exitSample = {};
     releaseLights();
     releaseLock();
     releaseRoad();
     releaseRail();
+    mappings.clear();
     anchor = {};
     railSide = 0;
     nextRailPoll = 0;
@@ -792,6 +1194,8 @@ void reset() {
 
 void tick() {
     const double now = util::now();
+    sampleExit(now);
+    tickPair(now);
     railTick(now);
     if (ignore && !ui::settings.experimental) {
         ignore = false;

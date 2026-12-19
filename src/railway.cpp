@@ -20,13 +20,15 @@ Vehicle ride, chosen;
 std::vector<Vehicle> rows;
 double nextRefresh;
 double lastInput, nextCruise;
-int limitMode, interior, targetSpeed = 25, headlights, dwell = 15;
-bool reverse, cruise, automatic, stations = true, resume = true, exitRequested;
+int limitMode, interior, targetSpeed = 25, headlights, dwell = 15, platform;
+bool reverse, cruise, automatic, stations = true, doors, resume = true, exitRequested;
 Vehicle controlled, exitRide;
 enum class Phase { Running, Braking, Boarding, Closing, Waiting };
 Phase phase;
 double deadline;
 bool atStation, exitAtOrigin;
+Vehicle opened;
+int openedSide;
 
 } // namespace
 
@@ -174,6 +176,8 @@ void clearService() {
     automatic = cruise = false;
     phase = Phase::Running;
     atStation = false;
+    opened = {};
+    openedSide = 0;
 }
 
 std::vector<Vehicle> litCars;
@@ -245,7 +249,7 @@ void stop() {
     if (!v.valid()) return;
     clearService();
     if (game::nativeOk(0x169486C3FEFDE14Dull)) VEHICLE::SET_TRAIN_CRUISE_SPEED(v, 0.f);
-    vseats::railStop();
+    vseats::railStop();  // one speed request, followed by the same ten-second trace as the addon
 }
 
 void setMotion() {
@@ -348,21 +352,34 @@ void stationTick(Vehicle v, double now) {
     if (phase == Phase::Braking) {
         phase = Phase::Boarding;
         deadline = now + dwell;
+        if (!doors) return;
+        side = platform == 1 ? -1 : platform == 2 ? 1 : side;
+        if (side == 0 || !vdoors::mapped(v, side)) {
+            phase = Phase::Waiting;
+            return util::notify("No calibrated platform doors. Waiting for manual departure.");
+        }
+        // Only the car matched at the marker is known to be beside this platform.
+        opened = v;
+        openedSide = side;
+        vdoors::group(v, side, true);
         return;
     }
     if (phase == Phase::Boarding && now >= deadline) {
+        if (opened.valid()) vdoors::group(opened, openedSide, false);
         phase = Phase::Closing;
         deadline = now + 5.;
         return;
     }
     if (phase != Phase::Closing) return;
-    if (!doorsReady(v)) {
+    // A manual remap during dwell must not hide an open panel.
+    if ((opened.valid() && (opened != v || !vdoors::closed(opened, openedSide))) || !doorsReady(v)) {
         if (now >= deadline) {
             phase = Phase::Waiting;
             util::notify("Automatic departure held. Check train doors.");
         }
         return;
     }
+    opened = {};
     if (!resume || targetSpeed == 0) {
         phase = Phase::Waiting;
         return;
@@ -485,6 +502,82 @@ int passengerMenu() {
     return id;
 }
 
+// The crossing flag exposed by current native research is global. Track
+// only user-marked locations, without changing traffic or switch states.
+struct AlertPoint {
+    Vehicle owner;
+    Vector3 center{};
+    float heading = 0;
+    std::vector<Vehicle> cars;
+    vehicleInput::RailAlert watch;
+};
+AlertPoint alerts[2];
+double nextAlert;
+
+void markAlert(int kind) {
+    const Vehicle v = cab();
+    if (!v.valid()) return;
+    if (!stopped(v) || !game::nativeOk(0x4B42F2AA7A8534F5ull) || !ENTITY::_IS_ENTITY_ON_TRAIN_TRACK(v))
+        return util::notify("Stop the cab on the track before marking it");
+    auto& point = alerts[kind];
+    point = {v, game::coords(v), game::heading(v), collect(v), {}};
+    util::log("RAIL alert marked kind=%s cars=%d", kind ? "switch" : "crossing", int(point.cars.size()));
+    util::notify(kind ? "Switch alert set for this drive" : "Crossing alert set for this drive");
+}
+
+void alertTick(double now) {
+    if ((!alerts[0].owner.valid() && !alerts[1].owner.valid()) || now < nextAlert) return;
+    nextAlert = now + .20;
+    const Vehicle v = cab(false);
+    for (auto& a : alerts) {
+        if (!a.owner.valid()) continue;
+        if (a.owner != v) { a = {}; continue; }
+        const bool crossing = &a == &alerts[0];
+        const float c = std::cos(a.heading), s = std::sin(a.heading);
+        const auto p = game::coords(v);
+        const float dx = p.x - a.center.x, dy = p.y - a.center.y;
+        const float along = -dx * s + dy * c;
+        if (!a.watch.from && std::fabs(along) > 120.f) { a.watch = {}; continue; }
+        float low = along, high = along;
+        bool complete = !a.cars.empty() && collect(v) == a.cars;
+        if (complete) for (Vehicle car : a.cars) {
+            const auto pos = game::coords(car);
+            const float d = -(pos.x - a.center.x) * s + (pos.y - a.center.y) * c;
+            if (!std::isfinite(d)) { complete = false; break; }
+            low = std::min(low, d);
+            high = std::max(high, d);
+        }
+        using Check = vehicleInput::RailAlert;
+        const auto event = a.watch.sample(along, dx * c + dy * s, p.z - a.center.z,
+                                          std::cos(game::heading(v) - a.heading), low, high, complete);
+        if (!complete) {
+            a = {};
+            util::notify("Train changed. Mark the track alert again.");
+            continue;
+        }
+        if (event == Check::None) continue;
+        const char* stage = event == Check::Approach ? "approach" : event == Check::Passage ? "cab-passed" :
+                            event == Check::Beyond ? "reported-centres-beyond" : "lost";
+        util::log("RAIL alert kind=%s stage=%s cars=%d along=%.1f range=%.1f..%.1f",
+                  crossing ? "crossing" : "switch", stage, int(a.cars.size()), along, low, high);
+        if (event == Check::Approach)
+            util::notify(crossing ? "Crossing ahead. Check road traffic." : "Track switch ahead. Check your route.");
+    }
+}
+
+int alertMenu() {
+    const int id = ui::create("Track Alerts", "rail_alerts");
+    ui::get(id).remember = false;
+    ui::get(id)
+        .action("Mark Crossing", "Warn on return to this crossing. Gates stay under game control.", [] { markAlert(0); })
+        .action("Mark Switch", "Warn on return to this switch. Track routing stays under game control.", [] { markAlert(1); })
+        .action("Clear Alerts", "Remove both temporary markers. Leaving the cab also clears them.", [] {
+            for (auto& point : alerts) point = {};
+            util::notify("Track alerts cleared");
+        });
+    return id;
+}
+
 int serviceMenu() {
     const int id = ui::create("Railway Automation", "rail_service");
     ui::Menu& m = ui::get(id);
@@ -492,7 +585,9 @@ int serviceMenu() {
     m.toggle("Automatic Driving", &automatic, "Cruise at the target speed and serve saved station markers. Turn off to stop.", setAutomation)
      .link("Stations", railspawn::stationsMenu(), "Save a station or remove a saved stop.")
      .toggle("Stop at Stations", &stations, "Stop when the cab crosses a matching saved station marker.")
-     .integer("Station Dwell Time", &dwell, 5, 90, 5, "%d s", "Time at the platform before checking that the doors are closed.")
+     .integer("Station Dwell Time", &dwell, 5, 90, 5, "%d s", "Time at the platform before requesting closure.")
+     .toggle("Automatic Doors", &doors, "Only operate calibrated doors on the car at the saved marker.")
+     .list("Platform Side", &platform, {"Automatic", "Left", "Right"}, "Automatic uses the saved platform side and current heading.")
      .toggle("Resume After Boarding", &resume, "Depart after the dwell and door checks. Otherwise switch automatic driving off to take over.")
      .action("Emergency Stop", "Cancel cruise and automatic driving immediately.", stop)
      .info("Service Status", "Automation runs only while you drive the same train.", [] {
@@ -552,6 +647,42 @@ void doorScopeRow(ui::Menu& m) {
            [] { ui::refresh(); }).noSave();
 }
 
+void diagnosticCarRow(ui::Menu& m) {
+    const auto car = selected();
+    const auto cars = carriages();
+    const auto found = std::find(cars.begin(), cars.end(), car);
+    const std::string label = found == cars.end() ? i18n::tr("Select again") : carName(car, int(found - cars.begin()));
+    m.link("Choose Carriage", picker, "Inspect one car without changing seats or the door scope.")
+     .val([label] { return label; });
+}
+
+void logMarker() {
+    const auto cars = carriages();
+    if (cars.empty()) return util::notify("Board a train first");
+    const Vehicle lead = front(cars.front());
+    const Vehicle chosenNow = selected();
+    const int reported = game::nativeOk(0x3CED96829F482E23ull) ?
+        VEHICLE::_GET_TRAIN_CARRIAGE_TRAILER_NUMBER(lead) : -1;
+    util::log("RAIL formation enumerated=%d including lead, nativeCount=%d scope=%d parts=%d",
+              int(cars.size()), reported, doorScope, scope);
+    for (size_t i = 0; i < cars.size(); ++i) {
+        const Vehicle v = cars[i];
+        const Vector3 p = game::coords(v);
+        util::log("RAIL car=%d/%d model=%016llX cab=%d selected=%d aboard=%d pos=%.2f,%.2f,%.2f yaw=%.3f",
+                  int(i + 1), int(cars.size()), (unsigned long long)game::modelOf(v),
+                  v == lead, v == chosenNow, v == cars.front(), p.x, p.y, p.z, game::heading(v));
+    }
+    util::notify("Train composition sent to ViceHook.log");
+}
+
+void logMotion() {
+    const Vehicle v = vseats::currentRail();
+    if (!v.valid()) return util::notify("Board a train first");
+    util::log("RAIL speed=%.2fm/s cruise=%d target=%.2fm/s auto=%d phase=%d", ENTITY::GET_ENTITY_SPEED(v),
+              cruise, speed(), automatic, int(phase));
+    util::notify("Rail speed sent to ViceHook.log");
+}
+
 int build() {
     const int id = ui::create("Trains & Railway", "trains_railway");
     driverPage = driverMenu();
@@ -598,6 +729,22 @@ int build() {
     return id;
 }
 
+int researchMenu() {
+    const int id = ui::create("Railway Research");
+    const int planner = railspawn::build();
+    const int alertsMenu = alertMenu();
+    auto& m = ui::get(id);
+    m.noSearch = true;
+    m.remember = false;
+    m.link("Formation Planner", planner, "Manage saved points and custom drafts. Use Spawner > Train Spawner to create a train.")
+     .link("Train Composition", railspawn::compositionMenu(), "Choose a locomotive and plan the carriage order.")
+     .link("Track Alerts", alertsMenu, "Stop at a crossing or switch to mark it for this drive.")
+     .link("Saved Trains", railspawn::savedMenu(), "Manage saved train plans.")
+     .list("Metro Door Y", &vseats::metroDoorInput(), {"Native", "Assisted"},
+           "Assisted shows Hold Y to open or exit on your stopped metro. Native leaves passenger doors to the game.").noSave();
+    return id;
+}
+
 bool targeting() {
     const int menu = ui::currentMenu(), row = ui::selected();
     if (menu == passengerPage && (row == 0 || row == 1)) return !passengerRail().valid();
@@ -628,6 +775,7 @@ void triggers(unsigned lt, unsigned rt, double now) {
 }
 
 void tick(double now) {
+    alertTick(now);
     if (controlled.valid()) {
         const Vehicle v = cab(false);
         if (v != controlled) forgetControl();
@@ -658,7 +806,8 @@ void tick(double now) {
 }
 
 void reset() {
-    lastInput = nextCruise = 0;
+    for (auto& point : alerts) point = {};
+    nextAlert = lastInput = nextCruise = 0;
     if (controlled.valid() && cab(false) == controlled) {
         if (cruise || automatic) brake(controlled);
         if (headlights && game::nativeOk(0x6AD351829D60F5F1ull)) VEHICLE::SET_VEHICLE_LIGHTS(controlled, 0);
@@ -666,9 +815,9 @@ void reset() {
     forgetControl();
     exitRide = ride = chosen = {};
     rows.clear();
-    choice = scope = 0;
+    choice = scope = platform = 0;
     doorScope = entireTrain;
-    exitRequested = exitAtOrigin = false;
+    exitRequested = exitAtOrigin = doors = false;
     stations = resume = true;
     dwell = 15;
     targetSpeed = 25;

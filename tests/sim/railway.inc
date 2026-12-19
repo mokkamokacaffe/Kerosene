@@ -107,6 +107,12 @@ static int run() {
     CHECK(!cruise, "rail: manually opened coach holds departure even with Automatic Doors off");
     coachDoor = 0;
     CHECK(press("Emergency Stop") && press("Automatic Driving"), "rail: start the next service");
+    CHECK(press("Automatic Doors"), "rail: request door automation");
+    W[lead].y += 30;
+    frames(5);
+    W[lead].y -= 30;
+    frames(400);
+    CHECK(!cruise && !countCalls("SET_VEHICLE_DOOR_OPEN"), "rail: unknown side holds departure without opening doors");
     CHECK(press("Emergency Stop"), "rail: cancel automation");
     W[lead].y += 30;
     frames(4);

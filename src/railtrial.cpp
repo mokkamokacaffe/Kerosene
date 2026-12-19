@@ -538,6 +538,19 @@ void despawn() {
     });
 }
 
+void marker() {
+    if (busy) return util::notify("Wait for the current rail job.");
+    auto* target = findTrain(selected);
+    if (!target || !received(*target, target->lead)) return util::notify("Select an available train you spawned first.");
+    auto& owned = *target;
+    const auto cars = chain(owned);
+    reconcile(owned, cars, false);
+    const bool stationary = inspect(owned, cars, nullptr, true);
+    util::log("RAIL CREATE marker cars=%d unchanged=%d stoppedAligned=%d initialCheck=%d train=%u",
+              int(cars.size()), cars == owned.cars, stationary, owned.checked, owned.id);
+    util::notify("Train observation sent to ViceHook.log");
+}
+
 void tick() {
     if (busy || waiting || page < 0) return;
     const auto now = util::now();

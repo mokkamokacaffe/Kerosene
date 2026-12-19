@@ -1037,6 +1037,7 @@ int buildOptions() {
     const int windowsM = vwindows::build();
     const int trailerMenu = trailers::buildMenu();
     const int railwayM = railway::build();
+    const int diagnosticsM = vehicleTools::diagnostics();
     const int speedo = speedometer::buildMenu();
     const int shop = vshop::buildMenu();
     const int wheels = vshop::wheelsMenu();
@@ -1116,6 +1117,7 @@ int buildOptions() {
         .link("Fuel & Keys", fuelM, "Refuel, Infinite Fuel, and starting any car without the Key Cloner.")
         .link("Speedometer", speedo, "Your vehicle's speed on screen: units, position, peak speed and an accuracy check.")
         .val([] { return i18n::tr(speedometer::enabled() ? "On" : "Off"); })
+        .link("Diagnostics", diagnosticsM, "Write vehicle, seat, door, window, trailer and rail observations to ViceHook.log.")
         .action("Delete Current Vehicle", "Removes the vehicle you're in (you're put on foot first).", [] {
             Vehicle v = needVehicle();
             if (!v.valid()) return;

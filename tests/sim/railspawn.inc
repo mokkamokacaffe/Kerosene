@@ -1,7 +1,7 @@
 // Native counts, ordinary spawner rejection, formation persistence, and automatic station recognition.
 namespace railspawn {
 bool isRail(uint64_t);
-int stationsMenu();
+int build(); int compositionMenu(); int savedMenu();
 bool station(Vehicle, int&);
 void despawn(); void reset();
 }
@@ -64,24 +64,24 @@ static int run() {
     frames(10);
     CHECK(!modified && countCalls("<spawnVehicle>") == 0 && countCalls("DELETE_ENTITY") == 0 &&
           countCalls("FREEZE_ENTITY_POSITION") == 0, "saved train refused before road placement, deletion, freeze or restore");
-    ui::push(railspawn::stationsMenu()); frames(3);
-    CHECK(press("Platform Side", VK_RIGHT),
+    ui::push(railspawn::build()); frames(3);
+    CHECK(press("Track Points") && press("Point Type", VK_RIGHT) && press("Platform Side", VK_RIGHT),
           "select station and left platform");
-    press("Save Station");
+    press("Mark Current Track");
     CHECK(!std::filesystem::exists(path), "cannot mark the player's position on foot");
     g_playerVeh = newEnt(1, mkey("metrotrain2"), 100, 200, 30, 0);
     car = newEnt(1, mkey("metrotrain2"), 100, 184, 30, 0);
     const Vehicle lead = {g_playerVeh, 0xbeef};
     g_simSeat = true;
     track = false;
-    press("Save Station");
+    press("Mark Current Track");
     CHECK(!std::filesystem::exists(path), "off-track train refused");
     track = true;
     g_simCarSpeed = 6.f;
-    press("Save Station");
+    press("Mark Current Track");
     CHECK(!std::filesystem::exists(path), "moving train refused");
     g_simCarSpeed = 0.f;
-    press("Save Station");
+    press("Mark Current Track");
     int side = 0;
     CHECK(std::filesystem::exists(path) && railspawn::station(lead, side) && side == -1, "saved station matches stopped cab and left platform");
     auto& e = W[g_playerVeh];
@@ -101,8 +101,22 @@ static int run() {
     CHECK(!railspawn::station(lead, side), "on-track signal rechecked every match");
     track = true;
     ui::pop();
+    CHECK(ui::testRowValue(railspawn::build(), "Track Distance").find("#1") == 0, "preview ranks matching recorded points");
+    CHECK(press("Configuration") && press("Copy Current Train") &&
+          ui::testRowValue(railspawn::compositionMenu(), "Formation Draft") == "Metrotrain + 1", "capture reported formation");
+    CHECK(press("Add Carriage") && press("Move Forward") && press("Reverse Composition") &&
+          ui::testRowValue(railspawn::compositionMenu(), "Formation Draft") == "Metrotrain + 2", "ordered draft editing");
+    CHECK(press("Random Observed Composition") &&
+          ui::testRowValue(railspawn::compositionMenu(), "Formation Draft") == "Metrotrain + 1",
+          "random order uses captured formations and excludes unverified edits");
+    press("Add Carriage");
+    press("Save Configuration");
     railspawn::reset();
-    CHECK(railspawn::station(lead, side) && side == -1, "saved station survives reload");
+    ui::pop();
+    ui::push(railspawn::savedMenu()); frames(3);
+    CHECK(press("1. Metrotrain") && ui::testRowValue(railspawn::compositionMenu(), "Formation Draft") == "Metrotrain + 2",
+          "saved formation can be loaded after clearing cached state");
+    CHECK(railspawn::station(lead, side) && side == -1, "station still available after plan save and reload");
     railspawn::despawn();
     CHECK(alive(lead.a) && alive(car) && !countCalls("DELETE_MISSION_TRAIN") && !countCalls("DELETE_ALL_TRAINS") &&
           !countCalls("_0xD726B338CE1546BF") && !countCalls("<spawnVehicle>"),

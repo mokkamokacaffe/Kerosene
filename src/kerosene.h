@@ -286,6 +286,7 @@ namespace vwindows {
 int build();
 void tick();
 void reset();
+void logMarker();
 }
 namespace vseats {
 bool ridingCar(Ped person, Vehicle car);
@@ -307,21 +308,37 @@ void board(Vehicle v);
 void sitOnBench(Vehicle v);
 void standUp();
 int& railExitSide();
+int& metroDoorInput();
 void railStop();
+}
+namespace railPassage {
+void observeY(bool enabled, bool down, double now);
+void watchPairs(Vehicle car, int side, bool open, bool fromPad = false);
+void enteredAisle(Ped p, Vehicle car);
+void beginMetro(Ped p, Vehicle car, bool overlay, double now);
+void logCabDoorway();
+void tick(double now);
+void reset();
 }
 namespace vdoors {
 int build();
 int buildLights();
 int railMenu();
+int railDiagnostics();
 void tick();
 void reset();
 void recoverAfterReload();
 void logMarker();
+void watchMetroExit(Vehicle car, bool overlay);
 void yieldMetroDoor(Vehicle car, int side, int index);
+void logCabPanels(Vehicle car);
 bool canToggleRailSide();
 void toggleRailSide(Vehicle cab, int side);
 // Side in the carriage's local frame: -1 left, +1 right, 0 all.
 bool openPanel(Vehicle car, int side);
+void beginPair(Ped p, Vehicle car, int side, int door, unsigned id, bool overlay, double start);
+void pairProfile(Vehicle car, double start, unsigned before, unsigned after, unsigned opened);
+void pairResult(Vehicle car, double start, unsigned clear, unsigned opened);
 bool canOpenMetroDoor(Vehicle car, int side, int door);
 bool openMetroDoor(Vehicle car, int side, int door, unsigned receipt);
 bool mapped(Vehicle car, int side);
@@ -338,12 +355,16 @@ namespace railtrial {
 unsigned metroReceipt(Vehicle car, bool cabOnly = false, bool requireStop = false);
 void late(Vehicle v);
 int build();
+void marker();
 void tick();
 void reset();
 void despawn();
 }
 namespace railspawn {
 int stationsMenu();
+int build();
+int compositionMenu();
+int savedMenu();
 void despawn();
 void reset();
 void tick();
@@ -352,6 +373,7 @@ bool isLead(uint64_t model);
 bool station(Vehicle v, int& side);
 }
 namespace railway {
+int researchMenu();
 bool manualDoorControl();
 void triggers(unsigned lt, unsigned rt, double now);
 bool targeting();
@@ -362,13 +384,17 @@ std::vector<Vehicle> formation(Vehicle aboard);
 int build();
 void tick(double now);
 void reset();
+void logMarker();
+void logMotion();
 Vehicle selected();
 std::vector<Vehicle> carriages();
 std::vector<Vehicle> targets();
 std::vector<Vehicle> doorTargets();
 void doorScopeRow(ui::Menu& m);
+void diagnosticCarRow(ui::Menu& m);
 }
 namespace vehicleTools {
+int diagnostics();
 void tick(double now);
 void reset();
 }

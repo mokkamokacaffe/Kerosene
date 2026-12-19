@@ -312,16 +312,87 @@ static int run(bool unsupported) {
               "operator preset cannot enable automatic station doors");
         CHECK(open("Close Doors") && open("Release Door Control") && step("Side", VK_LEFT) &&
               step("Side", VK_LEFT), "return to All");
-        CHECK(!shown("Metro Door Y"), "spawned metro controls need no input preference");
-        CHECK(open("Open Doors"), "hold all panels");
+        cab[6].present = cab[8].present = cab[9].present = cab[11].present = false;
+        reported = 0;
+        tap(VK_BACK); frames(10); tap(VK_BACK); frames(10);
+        CHECK(open("Diagnostics") && open("Rail Door Panels") && shown("Slot 0") && !shown("Slot 4"), "mapping shows only available panels");
+        CHECK(open("Toggle Test Panel") && cab[0].angle == 1, "test panel in isolation");
+        speed = 10.f;
+        CHECK(open("Learn Open as Left") && !vdoors::mapped(carRef, -1), "never teach sides while moving");
+        speed = 0.f;
+        cab[2].angle = .5f;
+        CHECK(open("Learn Open as Left") && !vdoors::mapped(carRef, -1), "wait for moving panels before learning any");
+        cab[1].angle = cab[2].angle = cab[3].angle = 1.f;
+        CHECK(open("Learn Open as Left") && !vdoors::mapped(carRef, -1), "reject an all-open sample");
+        cab[1].angle = cab[3].angle = 0.f;
+        const auto beforeLearning = writes;
+        CHECK(open("Learn Open as Left") && vdoors::mapped(carRef, -1) && !vdoors::mapped(carRef, 1) &&
+              open("Learn Open as Right") && !vdoors::mapped(carRef, 1) && writes == beforeLearning,
+              "learn only observed open panels and reject a contradictory label without moving doors");
+        CHECK(open("Toggle Test Panel") && !cab[0].angle, "close test panel");
+        cab[2].angle = 0.f;
+        CHECK(step("Slot 1", VK_LEFT) && step("Slot 3", VK_LEFT), "manually assign remaining right panels");
+        tap(VK_BACK); frames(10);
+        tap(VK_BACK); frames(10);
+        CHECK(open("Doors") && open("Carriage Doors"), "back to grouped controls");
+        CHECK(vdoors::mapped(carRef, -1) && vdoors::mapped(carRef, 1) && step("Side") && open("Open Doors") &&
+              cab[0].angle == 1 && cab[2].angle == 1 && !cab[1].angle && !cab[3].angle &&
+              !vdoors::closed(carRef, -1) && vdoors::closed(carRef, 1), "only calibrated left panels open");
+        CHECK(step("Side") && open("Open Doors") && cab[1].angle == 1 && cab[3].angle == 1, "right panels open");
+        CHECK(open("Close Doors") && !cab[1].angle && !cab[3].angle && cab[2].angle == 1, "close only right");
+        CHECK(step("Side", VK_LEFT) && open("Close Doors") && !cab[0].angle && !cab[2].angle, "close only left");
+        cab[2].broken = true;
+        CHECK(!vdoors::closed(carRef, -1), "a broken panel cannot confirm closure");
+        cab[2].broken = false;
+        shot("carriage_doors");
+        CHECK(open("Open Doors") && open("Release Door Control"), "manual control can be released");
+        cab[0].angle = 0;
+        frames(120);
+        CHECK(!cab[0].angle, "released panel stays closed");
+        CHECK(open("Open Doors"), "start a new hold");
         speed = 10.f;
         cab[0].angle = 0;
         frames(120);
-        CHECK(!cab[0].angle && open("Open Doors") && !cab[0].angle, "motion releases holds and blocks opening");
+        CHECK(!cab[0].angle && step("Side", VK_LEFT) && open("Open Doors") && !cab[1].angle, "motion releases holds and blocks opening");
         speed = 0.f;
-        CHECK(open("Close Doors") && open("Release Door Control"), "release after stopping");
-        reported = 0;
+        CHECK(step("Side") && open("Open Doors"), "manual door controls available at next stop");
+        vdoors::group(carRef, -1, false);
+        frames(120);
+        CHECK(vdoors::closed(carRef, -1), "automation takes over a manual hold");
+        tap(VK_BACK); frames(10); tap(VK_BACK); frames(10);
+        coach = newEnt(1, W[train].model, 1.f, 8.f, 3.f, 3.14159f);
+        auto& reversed = layouts[coach];
+        for (int i = 0; i < 4; ++i) reversed[i].present = true;
+        CHECK(open("Diagnostics") && open("Rail Door Panels") && open("Choose Carriage") &&
+              open("2.") && g_playerVeh == train && open("Toggle Test Panel") &&
+              reversed[0].angle && !cab[0].angle, "diagnostics targets coach 2 without leaving the cab");
+        const int beforeSnapshot = writes;
+        const double snapshotTime = g_simTime;
+        CHECK(open("Log Door States") && loggedSince("snapshot car=1 slot=0", snapshotTime) &&
+              loggedSince("snapshot car=2 slot=0", snapshotTime) && writes == beforeSnapshot,
+              "one diagnostic snapshot logs both lead and coach without changes");
+        CHECK(open("Toggle Test Panel") && !reversed[0].angle, "shut the test panel on coach 2");
+        tap(VK_BACK); frames(10); tap(VK_BACK); frames(10);
+        CHECK(open("Doors") && open("Carriage Doors") && open("Open Doors") && cab[0].angle &&
+              !cab[1].angle && !reversed[0].angle && reversed[1].angle,
+              "door shortcut still defaults to entire train after choosing a diagnostic coach");
+        CHECK(open("Close Doors") && open("Release Door Control"), "clear shortcut requests");
+        tap(VK_BACK); frames(10); tap(VK_BACK); frames(10);
+        CHECK(open("Trains & Railway") && open("Carriage Management") && open("Doors") &&
+              step("Apply Changes To", VK_LEFT) && step("Apply Changes To", VK_LEFT) &&
+              open("Open Doors") && !cab[0].angle && !reversed[0].angle && reversed[1].angle &&
+              !reversed[2].angle && reversed[3].angle, "selected reversed coach opens the lead's left from shared labels");
+        CHECK(open("Close Doors") && open("Release Door Control"), "release reversed coach");
         tap(VK_BACK); frames(10);
+        CHECK(step("Apply Changes To") && step("Apply Changes To") && open("Doors") && open("Open Doors") &&
+              cab[0].angle && !cab[1].angle && !reversed[0].angle && reversed[1].angle,
+              "entire train uses the same physical side with a reversed carriage selected");
+        CHECK(open("Close Doors") && open("Release Door Control"), "release train");
+        W[coach].h = 1.5708f;
+        CHECK(open("Open Doors") && cab[0].angle && !reversed[0].angle && !reversed[1].angle,
+              "ambiguous carriage direction never opens unverified sides");
+        tap(VK_BACK); frames(10); tap(VK_BACK); frames(10); tap(VK_BACK); frames(10);
+        CHECK(open("Doors"), "return to vehicle doors");
         g_playerVeh = bus;
         frames(18);
         CHECK(!vdoors::mapped(carRef, -1), "leaving the train clears the side mapping");
