@@ -395,7 +395,7 @@ std::string wornIn(int cat) {
 
 // Outfits: lists of worn item ids per character, in Kerosene\outfits.ini.
 std::wstring outfitsPath() { return util::dataDir() + L"outfits.ini"; }
-void saveOutfits(const util::Ini& ini) {
+bool saveOutfits(const util::Ini& ini) {
     util::Ini clean;  // only jason_* / lucia_* / model.* keys (an early 0.4.0 build wrote its header without a newline)
     for (const auto& kv : ini.kv) {
         const std::string& k = kv.first;
@@ -404,9 +404,9 @@ void saveOutfits(const util::Ini& ini) {
             k.find(' ') == std::string::npos && !kv.second.empty())
             clean.set(k, kv.second);
     }
-    clean.save(outfitsPath(), "# Kerosene saved outfits: jason_N / lucia_N: the item ids each story character wears (Wardrobe > Outfits);\n"
-                              "# slot.N = model|outfit: an outfit of any ped, with its model (0.10.0; see docs/DEVELOPING.md);\n"
-                              "# =item:category[:key] every piece worn when it was saved (0.11.0, put back 1:1); count.* how many slots\n");
+    return clean.save(outfitsPath(), "# Kerosene saved outfits: jason_N / lucia_N: the item ids each story character wears (Wardrobe > Outfits);\n"
+                                     "# slot.N = model|outfit: an outfit of any ped, with its model (0.10.0; see docs/DEVELOPING.md);\n"
+                                     "# =item:category[:key] every piece worn when it was saved (0.11.0, put back 1:1); count.* how many slots\n");
 }
 void clearStoryOutfit();
 uint32_t charHash();
@@ -1659,7 +1659,7 @@ enum class Live { Self, Npc, Story };  // Story (#40): Jason's or Lucia's own pe
 Live g_liveMode = Live::Self;
 Ped g_npc;                     // the NPC Inspector's ped, for Live::Npc
 int g_liveMenu = -1, g_liveWearing = -1, g_liveClothing = -1, g_liveBody = -1, g_liveCat = -1, g_liveOutfits = -1, g_liveLooks = -1;
-int g_outfitSave = -1, g_outfitDelete = -1;  // the outfit slots' Save Current As... and Delete pages
+int g_outfitSave = -1, g_outfitRename = -1, g_outfitDelete = -1;
 // Extra Pieces (0.11.0): the pieces outside the catalog, grouped (a category, -2 story outfit pieces, -3 phone cases,
 // -1 the kit pieces the game's tables don't place), for Jason / Lucia (g_extraStory) or the live pages' ped.
 int g_extraMenu = -1, g_extraCat = -1, g_extraGroup = -1;
@@ -2957,6 +2957,44 @@ int slotCount(const std::string& which) {
     ini.load(outfitsPath());
     return slotCount(ini, which);
 }
+// The name belongs to a slot, never to its encoded pieces. Keep it when updating the outfit.
+std::string outfitLabel(const util::Ini& ini, const std::string& key, int n, const std::string& fallback,
+                        const std::string& prefix = {}) {
+    const std::string name = ini.get(key + ".name");
+    return name.empty() ? fallback : prefix + util::fmt("%d. %s", n, name.c_str());
+}
+
+void renameOutfits(ui::Menu& m) {
+    util::Ini ini;
+    ini.load(outfitsPath());
+    auto row = [&](const std::string& key, int n, const std::string& who) {
+        const std::string outfit = ini.get(key), name = ini.get(key + ".name");
+        if (outfit.empty()) return;
+        m.action(outfitLabel(ini, key, n, util::fmt(i18n::tr("Outfit %d").c_str(), n)),
+                 "Type a name or leave it blank to use the outfit number again.", [key, outfit, name] {
+            ui::textInput(i18n::tr("New name:"), name, [key, outfit, name](const std::string& typed) {
+                if (typed == name) return;
+                util::Ini current;
+                if (!current.load(outfitsPath()) || current.get(key) != outfit || current.get(key + ".name") != name)
+                    return util::notify("Outfit changed. Reopen the list and try again.");
+                current.set(key + ".name", typed);
+                if (!saveOutfits(current)) return util::notify("Couldn't write outfits.ini");
+                ui::refresh();
+            });
+        }).val([who] { return who; });
+    };
+    if (g_liveMode != Live::Npc) {
+        const std::string story = whoMale() ? "jason" : "lucia", who = whoLabel();
+        for (int n = 1, most = slotCount(ini, story); n <= most; ++n)
+            row(util::fmt("%s_%d", story.c_str(), n), n, who);
+    }
+    for (int n = 1, most = slotCount(ini, "slots"); n <= most; ++n) {
+        const Slot sl = readSlot(ini, n);
+        if (!sl.empty()) row(slotKey(n), n, slotWho(sl));
+    }
+    if (m.items.empty()) m.info("Outfits", "No saved outfits.", [] { return std::string("0"); });
+}
+
 // 5 more slots in a list (count.<which> in outfits.ini).
 void addSlots(const std::string& which) {
     util::Ini ini;
@@ -3690,6 +3728,8 @@ void buildLiveMenus() {
     g_liveOutfits = ui::create("Outfits", "wardrobe_live_outfits");
     g_liveLooks = ui::create("Character Looks", "wardrobe_live_looks");
     g_outfitSave = ui::create("Save Current As", "wardrobe_outfit_save");
+    g_outfitRename = ui::create("Rename an Outfit", "wardrobe_outfit_rename");
+    ui::get(g_outfitRename).rebuild = renameOutfits;
     g_outfitDelete = ui::create("Delete an Outfit", "wardrobe_outfit_delete");
     ui::get(g_liveMenu).rebuild = [](ui::Menu& m) {
         g_liveMode = Live::Npc;
@@ -3874,15 +3914,17 @@ void buildLiveMenus() {
                                 : g_liveMode == Live::Self ? util::fmt(i18n::tr("You become %s, in this outfit.").c_str(), slotWho(sl).c_str())
                                                            : util::fmt(i18n::tr("This ped is swapped for %s where it stands, in this outfit.").c_str(), slotWho(sl).c_str()));
             const std::string who = sl.empty() ? i18n::tr("empty") : slotWho(sl);
-            m.action(util::fmt(i18n::tr("Outfit %d").c_str(), n), desc, [n] { wearSlot(n); }).val([who] { return who; });
+            m.action(outfitLabel(ini, slotKey(n), n, util::fmt(i18n::tr("Outfit %d").c_str(), n)), desc,
+                     [n] { wearSlot(n); }).val([who] { return who; });
         }
         // Your story character's own outfits, while you're a model: back to them in that outfit.
         if (g_liveMode == Live::Self && game::transformed()) {
             const std::string story = whoMale() ? "jason" : "lucia";
             for (int n = 1, most = slotCount(ini, story); n <= most; ++n) {
-                const std::string cur = ini.get(util::fmt("%s_%d", story.c_str(), n));
+                const std::string key = util::fmt("%s_%d", story.c_str(), n), cur = ini.get(key);
                 if (cur.empty()) continue;
-                m.action(util::fmt(i18n::tr("%s Outfit %d").c_str(), whoLabel().c_str(), n),
+                const auto who = whoLabel();
+                m.action(outfitLabel(ini, key, n, util::fmt(i18n::tr("%s Outfit %d").c_str(), who.c_str(), n), who + ": "),
                          util::fmt(i18n::tr("Back to %s, in their saved outfit %d.").c_str(), whoLabel().c_str(), n), [cur, n] {
                              keepOff("you changed into an outfit");
                              jobs::post(i18n::tr("Restoring your character").c_str(), [cur, n] {
@@ -3893,6 +3935,7 @@ void buildLiveMenus() {
             }
         }
         m.link("Save Current As...", g_outfitSave, i18n::tr("Save what this ped wears, with its model, in any slot: every piece, 1:1."));
+        m.link("Rename an Outfit...", g_outfitRename, "Give a saved outfit a name.");
         m.link("Delete an Outfit...", g_outfitDelete, i18n::tr("Empty a slot."));
         addSlotsRow(m, "slots");
     };
@@ -3903,7 +3946,7 @@ void buildLiveMenus() {
         for (int n = 1; n <= slots; ++n) {
             const Slot sl = readSlot(ini, n);
             const std::string who = sl.empty() ? i18n::tr("empty") : slotWho(sl);
-            m.action(util::fmt(i18n::tr("Outfit %d").c_str(), n),
+            m.action(outfitLabel(ini, slotKey(n), n, util::fmt(i18n::tr("Outfit %d").c_str(), n)),
                      sl.empty() ? i18n::tr("Save what this ped wears here.") : util::fmt(i18n::tr("Holds %s: saving here replaces it.").c_str(), slotSummary(sl).c_str()), [n] {
                          const Ped q = liveTarget();
                          if (!alive(q)) return util::notify(i18n::tr("No ped to dress: select one first").c_str());
@@ -3926,11 +3969,12 @@ void buildLiveMenus() {
             const Slot sl = readSlot(ini, n);
             if (sl.empty()) continue;
             ++listed;
-            m.action(util::fmt(i18n::tr("Delete Outfit %d").c_str(), n), slotSummary(sl), [n] {
+            m.action(outfitLabel(ini, slotKey(n), n, util::fmt(i18n::tr("Delete Outfit %d").c_str(), n)), slotSummary(sl), [n] {
                 util::Ini in2;
                 in2.load(outfitsPath());
                 in2.set(slotKey(n), "");
-                saveOutfits(in2);
+                in2.set(slotKey(n) + ".name", "");
+                if (!saveOutfits(in2)) return util::notify("Couldn't write outfits.ini");
                 util::notify(i18n::tr("Outfit %d deleted").c_str(), n);
                 ui::refresh();
             }).val([who = slotWho(sl)] { return who; });
@@ -4986,7 +5030,8 @@ int buildMenu() {
             const std::string key = util::fmt("%s_%d", who.c_str(), s), cur = ini.get(key);
             if (cur.empty()) continue;
             ++saved;
-            m.action(util::fmt("Wear Outfit %d", s), "Change into this saved outfit.", [cur, s] { applyList(cur, util::fmt("outfit %d", s)); })
+            m.action(outfitLabel(ini, key, s, util::fmt("Wear Outfit %d", s)), "Change into this saved outfit.",
+                     [cur, s] { applyList(cur, util::fmt("outfit %d", s)); })
                 .val([cur] { return i18n::tr(storyHasExact(cur) ? "saved 1:1" : "saved"); });
         }
         if (!saved)
@@ -4998,7 +5043,7 @@ int buildMenu() {
             const uint64_t model = sl.model;
             const Outfit o = sl.o;
             const std::string label = slotWho(sl), what = util::fmt(i18n::tr("outfit %d").c_str(), n);
-            m.action(util::fmt(i18n::tr("%s: Outfit %d").c_str(), label.c_str(), n),
+            m.action(outfitLabel(ini, slotKey(n), n, util::fmt(i18n::tr("%s: Outfit %d").c_str(), label.c_str(), n), label + ": "),
                      slotSummary(sl) + ". " + util::fmt(i18n::tr("You become %s, in this outfit.").c_str(), label.c_str()), [model, o, what, label] {
                          std::string why;
                          if (!metaped::canWear(&why)) return util::notify(i18n::tr("Clothing for peds: %s").c_str(), i18n::tr(why).c_str());
@@ -5009,6 +5054,7 @@ int buildMenu() {
         }
         m.link("Save Current As...", g_storySave, i18n::tr("Save what the character wears, every piece exact (a worn "
                                                            "look too), in one of their outfit slots."));
+        m.link("Rename an Outfit...", g_outfitRename, "Give a saved outfit a name.");
         m.link("Delete an Outfit...", g_storyDelete, i18n::tr("Empty one of the character's outfit slots."));
         addSlotsRow(m, who);
     };
@@ -5021,7 +5067,7 @@ int buildMenu() {
         const int mine = slotCount(ini, who);
         for (int s = 1; s <= mine; ++s) {
             const std::string key = util::fmt("%s_%d", who.c_str(), s), cur = ini.get(key);
-            m.action(util::fmt("Save Current As Outfit %d", s), "Remember everything the character is wearing now.", [key, s] {
+            m.action(outfitLabel(ini, key, s, util::fmt("Save Current As Outfit %d", s)), "Remember everything the character is wearing now.", [key, s] {
                 if (!reload()) return util::notify("Wardrobe unavailable");
                 const std::string list = storySaveList();
                 util::Ini in2;
@@ -5046,11 +5092,12 @@ int buildMenu() {
             const std::string key = util::fmt("%s_%d", who.c_str(), s);
             if (ini.get(key).empty()) continue;
             ++listed;
-            m.action(util::fmt(i18n::tr("Delete Outfit %d").c_str(), s), i18n::tr("Empty this slot."), [key, s] {
+            m.action(outfitLabel(ini, key, s, util::fmt(i18n::tr("Delete Outfit %d").c_str(), s)), i18n::tr("Empty this slot."), [key, s] {
                 util::Ini in2;
                 in2.load(outfitsPath());
                 in2.set(key, "");
-                saveOutfits(in2);
+                in2.set(key + ".name", "");
+                if (!saveOutfits(in2)) return util::notify("Couldn't write outfits.ini");
                 util::notify(i18n::tr("Outfit %d deleted").c_str(), s);
                 ui::refresh();
             });

@@ -165,6 +165,14 @@ for scenario in TRAILER=1 VENGINE=1 VWINDOWS=1 SEATS=normal SEATS=missing SEATS=
     env KEROSENE_SIM_ROOT="$vehicle_run/" "KEROSENE_SIM_$scenario" ./sim
   )
 done
+# Saved outfit names (#319). Keep all writes in a fresh profile.
+(
+outfit_run=$(mktemp -d)
+trap 'rm -rf -- "$outfit_run"' 0
+mkdir -p "$outfit_run/mods/Kerosene"
+cp -r ../../data/. "$outfit_run/mods/Kerosene/"
+KEROSENE_SIM_ROOT="$outfit_run/" KEROSENE_SIM_OUTFITS=1 ./sim
+)
 # Vehicle Pictures (0.13.0): the game's own pictures, when its store is there (KEROSENE_SIM_TTPF, else skipped).
 rm -rf run_vpic && mkdir -p run_vpic/mods/Kerosene && cp -r ../../data/* run_vpic/mods/Kerosene/
 KEROSENE_SIM_ROOT="$PWD/run_vpic/" KEROSENE_SIM_VPIC=1 ./sim
