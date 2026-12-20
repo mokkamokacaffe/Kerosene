@@ -5,7 +5,7 @@ function scan() {
   timer = setTimeout(() => {
     scanning = false;
     render();
-    $('announcer').textContent = eligible().length + ' locations found.'
+    $('announcer').textContent = eligible().length + ' example locations found.'
   }, 820)
 }
 const dialog = $('dialog');
@@ -22,8 +22,7 @@ function report() {
       '<p class="lead">No files on your PC were read or changed.</p><div class="lines">' +
           done.map(
                   t => line(
-                      '<strong>' + t.n + '</strong> · ' + t.outcome + '<div class="muted">' + esc(t.path) +
-                          '</div>' + t.notes.map(s => '<div class="muted">' + s + '</div>').join(''),
+                      targetLabel(t, t.outcome) + t.notes.map(s => '<div class="muted">' + s + '</div>').join(''),
                       ' ', screen === 'failed' ? 'reset' : 'check'))
               .join('') +
           '</div>',
@@ -50,9 +49,9 @@ function browse() {
       'Choose an emulator folder',
       '<p class="lead">This preview uses example folders. Choose a preset or type a fictional Windows path. Nothing on your PC is scanned.</p><label class="field">Emulator<select id="em">' +
           names.map(n => '<option>' + n + '</option>').join('') +
-          '</select></label><label class="field">Example folder<input id="path" type="text" autocomplete="off" maxlength="225" spellcheck="false"></label><div id="err" role="alert" class="muted bad"></div>' +
+          '</select></label><label class="field">Example folder<input id="path" type="text" autocomplete="off" maxlength="225" spellcheck="false" aria-describedby="err"></label><div id="err" role="alert" class="muted bad"></div>' +
           info(
-              'Select the folder you start the emulator from. The retail game folder alone won’t identify the right mod loader.'),
+              'You can use the suggested path. It represents the folder containing your emulator.'),
       btn('dismiss', 'Cancel') + btn('pick', 'Use folder', 'primary'))
   $('em').value = names.find(n => !targets.some(t => t.n === n)) || 'LARP';
   $('path').value = folder($('em').value)
@@ -60,14 +59,17 @@ function browse() {
 function pick() {
   const n = $('em').value, p = $('path').value.trim().replaceAll('/', '\\').replace(/\\+$/, '');
   const match = targets.find(t => t.path.toLowerCase() === p.toLowerCase());
+  const invalid = message => {
+    $('err').textContent = message;
+    $('path').setAttribute('aria-invalid', 'true');
+    $('path').focus()
+  };
   if (!/^[a-z]:\\[^:*?"<>|]+$/i.test(p) || p.split('\\').some(z => z === '..' || z === '.' || !z) ||
       /[.]exe$/i.test(p)) {
-    $('err').textContent = 'Use a full example folder such as ' + folder(n) + '.';
-    return
+    return invalid('Use a full example folder such as ' + folder(n) + '.')
   }
   if (match) {
-    $('err').textContent = 'That folder already belongs to ' + match.n + '. Try another location.';
-    return
+    return invalid('That folder already belongs to ' + match.n + '. Try another location.')
   }
   const t = make(n, '', p);
   targets.push(t);
@@ -78,30 +80,30 @@ function pick() {
   last?.focus()
 }
 function describe(t) {
-  if (action === 'addons') {
-    modal(
-        t.n + ' · Addons only',
-        '<p class="lead">Keep Kerosene v' + t.v + ' and all settings.</p><div class="lines">' +
-            [...plugins]
-                .map(i => line('mods\\' + sample[i].replaceAll(' ', '') + '.asi', 'Add', 'layers'))
-                .join('') +
-            '</div>',
-        btn('dismiss', 'Done', 'primary'));
-    return
-  }
-  const rm = action === 'remove';
   const sub = pack(t.n) === 'VIctory / Darner' ? 'Configured mods folder' :
       t.n === 'MiniXS'                         ? '%LOCALAPPDATA%\\larp\\mods' :
       t.n === 'SHADDER'                        ? 'engine\\mods' :
       t.n === 'Nerr'                           ? 'Runtime mods folder' :
                                                  'mods';
+  const path = '<p class="lead path">' + esc(t.path) + '</p>';
+  const addons = [...plugins].map(i => line(sample[i].replaceAll(' ', '') + '.asi', 'Add', 'layers')).join('');
+  if (action === 'addons') {
+    modal(
+        t.n + ' · Addons only',
+        path + '<p class="lead">Keep Kerosene v' + t.v + ' and all settings.</p><div class="lines">' +
+            line('Mod location', sub, 'folder', 'muted') + addons +
+            '</div>',
+        btn('dismiss', 'Done', 'primary'));
+    return
+  }
+  const rm = action === 'remove';
   const loader = ['VODKA', 'VODKA-RDNA'].includes(t.n) ? 'Beside ' + t.n + '’s executable' :
       t.n === 'Nerr'                                   ? 'Runtime folder' :
       pack(t.n) === 'LARP' && !['MiniXS', 'SHADDER', 'LARP-More-Better'].includes(t.n) ? 'bin folder' :
                                                                                          'No separate loader';
   modal(
       t.n + ' · ' + op(t),
-      '<p class="lead" style="overflow-wrap:anywhere">' + esc(t.path) + '</p><div class="lines">' +
+      path + '<div class="lines">' +
           line('Package family', pack(t.n), 'layers', 'muted') +
           line('Mod location', sub, 'folder', 'muted') + line('Kerosene.asi', rm ? 'Remove' : version) +
           line(
@@ -110,7 +112,8 @@ function describe(t) {
           line(
               'Loader', rm ? (t.backup ? 'Restore backup' : 'Keep unrelated files') : loader, 'info',
               'muted') +
-          line('Settings and saves', 'Keep') + '</div>' +
+          addons + line('Saves and personal data', 'Keep') + '</div>' +
+          (rm ? '' : '<p class="muted">' + updateSummary(preferences(t)) + '.</p>') +
           info(
               t.consent ? 'You chose to back up the existing loader before replacement.' :
                           'Setup only manages Kerosene components. The original game files stay untouched.'),
@@ -122,7 +125,7 @@ function resolve(t, i) {
       t.running    ? 'Close the game' :
           t.locked ? 'Folder is read-only' :
                      'Another loader detected',
-      '<p class="lead">' +
+      '<p class="muted path">' + esc(t.path) + '</p><p class="lead">' +
           (t.running ? 'Setup can’t replace files while ' + t.n +
                    ' is running. In this simulation you can mark the game as closed.' :
                t.locked ? 'The selected ' + t.n +
@@ -153,6 +156,10 @@ function home() {
   show(installed().length ? 'manage' : 'welcome')
 }
 function steps() {
+  const verb = taskVerb();
+  const core = verb === 'Repair' ? 'Repairing Kerosene' :
+      verb === 'Update' ? 'Updating Kerosene' :
+      verb === 'Install' ? 'Installing Kerosene' : 'Applying changes';
   return action === 'addons' ?
       [
         'Checking installation folders', 'Checking plugin paths', 'Backing up existing files',
@@ -160,25 +167,28 @@ function steps() {
       ] :
       action === 'remove' ?
       [
-        'Checking installed files', 'Saving personal data', 'Removing Kerosene', 'Restoring previous loaders',
+        'Checking installed files', 'Keeping saves and settings', 'Removing Kerosene',
+        selected().some(t => t.backup) ? 'Restoring previous loaders' : 'Checking shared files',
         'Verifying removal'
       ] :
       [
-        'Checking installation folders', 'Backing up existing files', 'Setting up ViceHook',
-        'Installing Kerosene' + (plugins.size ? ' and addons' : ''), 'Verifying installed files'
+        verb === 'Repair' ? 'Checking for missing files' : verb === 'Update' ? 'Comparing versions' :
+                                                                         'Checking installation folders',
+        'Backing up existing files', 'Checking ViceHook',
+        core + (plugins.size ? ' and adding plugins' : ''), 'Verifying installed files'
       ]
 }
 function renderProgress() {
   panel(
-      'Step 4 of 5', 4,
+      'In progress',
       heading(
           ({
-            remove: 'Uninstalling Kerosene',
-            addons: 'Installing addons',
-            repair: 'Repairing Kerosene',
-            update: 'Updating Kerosene'
-          })[action] ||
-              'Installing Kerosene',
+            Uninstall: 'Uninstalling Kerosene',
+            'Install addons': 'Installing addons',
+            Repair: 'Repairing Kerosene',
+            Update: 'Updating Kerosene',
+            Install: 'Installing Kerosene'
+          })[taskVerb()] || 'Applying changes',
           'Simulating changes for ' + sel.size + ' location' + (sel.size === 1 ? '' : 's') + '.') +
           '<div class="h" style="margin-top:22px"><strong id="phase"></strong><span id="pct"></span></div><div class="progress" id="progress" role="progressbar" aria-label="Operation progress" aria-valuemin="0" aria-valuemax="100"><div id="bar"></div></div><div id="stages" class="lines"></div><div id="details" class="muted" hidden></div>',
       btn('details', logVisible ? 'Hide details' : 'Show details') + space +
@@ -187,11 +197,13 @@ function renderProgress() {
 }
 function drawProgress() {
   let stage = Math.min(4, Math.floor(progress / 20)), fn = steps();
-  $('phase').textContent = fn[stage];
   $('pct').textContent = progress + '%';
   $('bar').style.width = progress + '%';
   $('progress').setAttribute('aria-valuenow', progress);
-  $('stages').innerHTML = fn.map(
+  $('progress').setAttribute('aria-valuetext', fn[stage] + ', ' + progress + '%');
+  if ($('phase').textContent !== fn[stage]) {
+    $('phase').textContent = fn[stage];
+    $('stages').innerHTML = fn.map(
                                 (s, j) => line(
                                     s, '',
                                     j < stage       ? 'circle' :
@@ -201,10 +213,10 @@ function drawProgress() {
                                         j === stage ? 'spin' :
                                                       'muted'))
                               .join('');
-  $('stages').querySelectorAll('.muted').forEach(el => el.parentElement.style.color = '#9992ac');
+  }
   $('details').hidden = !logVisible;
   $('details').textContent =
-      'Preview • ' + selected().map(t => op(t) + ' • ' + t.n + ' • ' + t.path).join(' / ')
+      selected().map(t => t.n + ' · ' + plan(t) + ' · ' + t.path).join('\n')
 }
 function run() {
   stop();
@@ -252,7 +264,7 @@ function complete() {
       return {
         n: t.n,
         path: t.path,
-        outcome: 'Kept v' + t.v,
+        outcome: 'Added ' + plugins.size + ' addon' + (plugins.size === 1 ? '' : 's') + ' · Kept v' + t.v,
         notes: notes.concat('Core and settings unchanged.')
       };
     if (rm) {
@@ -273,17 +285,16 @@ function complete() {
         t.consent = false
       }
       t.v = version;
-      t.updates = updates;
-      t.autoAddons = autoAddons;
+      Object.assign(t, preferences(t));
+      outcome += ' · v' + t.v;
       notes.push(
           'v' + version + ' · Kerosene and ViceHook verified.',
-          'Update checks ' + (updates ? 'on' : 'off') + ' · Automatic Workshop addon updates ' +
-              (autoAddons ? 'on' : 'off') + '.')
+          updateSummary(t) + '.')
     }
     t.damaged = false;
     notes.push('Personal data preserved.');
     return {
-      n: t.n, path: t.path, outcome, notes
+      n: t.n, path: t.path, kind, outcome, notes
     }
   });
   stack = [];
@@ -331,6 +342,19 @@ function act(str) {
     case 'scene':
       init(b);
       break;
+    case 'guide':
+      modal(
+          'Before you start',
+          '<p class="lead">Kerosene is a menu for GTA VI offline story mode. This preview only uses examples.</p>' +
+              '<div class="lines">' +
+              line('Start with <strong>Install Kerosene</strong>. Choose the emulator you use to launch the game.',
+                   '', 'pc', 'muted') +
+              line('Select one or more folders. Use <strong>Add folder</strong> if yours is missing.',
+                   '', 'folder', 'muted') +
+              line('Addons are optional. Review each location before confirming.', '', 'layers', 'muted') +
+              '</div>' + info('Use Scenarios to try updates, repairs or recovery after an interruption.'),
+          btn('dismiss', 'Got it', 'primary'));
+      break;
     case 'help':
       modal(
           'About this preview',
@@ -368,11 +392,7 @@ function act(str) {
         go('review');
         break
       }
-      if (!plugins.size && selected()[0]?.updates !== undefined) {
-        updates = selected()[0].updates;
-        autoAddons = selected()[0].autoAddons
-      }
-      go('options');
+      if (sel.size) go('options');
       break;
     case 'folders':
       modal(
@@ -436,9 +456,10 @@ function act(str) {
       break;
     case 'skip':
       sel.delete(t);
-      if (!sel.size)
-        back();
-      else
+      if (!sel.size) {
+        if (stack.at(-1) === 'options') stack.pop();
+        back()
+      } else
         render();
       break;
     case 'fix':
@@ -458,8 +479,8 @@ function act(str) {
       if (action === 'remove')
         modal(
             'Uninstall Kerosene?',
-            '<p class="lead">Remove Kerosene from ' + selected().map(t => t.n).join(', ') +
-                '? Personal data and shared mods will be kept.</p>',
+            '<p class="lead">Remove Kerosene from these sample folders? Your saves, settings and shared mods will be kept.</p>' +
+                '<div class="lines">' + selected().map(t => line(targetLabel(t), '', 'folder', 'muted')).join('') + '</div>',
             btn('dismiss', 'Go back', 'secondary') + btn('run', 'Uninstall', 'primary'));
       else
         run();
@@ -483,7 +504,11 @@ function act(str) {
       show('closed');
       break;
     case 'task':
-      if (b === 'update' && !installed().some(x => x.v !== version)) {
+      if (b === 'addons' && !installed().length) {
+        go('emptyAddons');
+        break
+      }
+      if (b === 'update' && !installed().some(x => x.v === old)) {
         act('updates');
         break
       }
@@ -496,20 +521,20 @@ function act(str) {
               installed()
                   .map(
                       t => line(
-                          t.n + '<p class="muted">' + esc(t.path) + '</p>', t.v,
+                          targetLabel(t, t.damaged ? 'Missing files' : ''), 'v' + t.v,
                           t.damaged ? 'warn' : 'circle', t.damaged ? 'amber' : 'ok'))
                   .join('') +
               '</div>',
           btn('dismiss', 'Done', 'primary'));
       break;
     case 'updates': {
-      const update = installed().filter(t => t.v !== version);
+      const update = installed().filter(t => t.v === old);
       modal(
           update.length ? 'Update available' : 'You’re up to date',
           '<p class="lead">The simulated release catalogue lists v' + version +
               ' as the latest version. No connection is required.</p>' +
               (update.length ? '<div class="lines">' +
-                       update.map(t => line(t.n, t.v + ' → ' + version, 'update')).join('') + '</div>' :
+                       update.map(t => line(targetLabel(t, 'v' + t.v + ' → v' + version), '', 'update')).join('') + '</div>' :
                                ''),
           btn('dismiss', 'Close', 'secondary') +
               (update.length ? btn('task:update', 'Review update', 'primary') : ''));
@@ -527,20 +552,27 @@ document.addEventListener('change', e => {
     terms = el.checked;
     document.querySelector('[data-a=locate]').disabled = !terms
   }
-  if (el.id === 'updates') updates = el.checked;
-  if (el.id === 'autoAddons') autoAddons = el.checked;
+  if (el.id === 'updates' || el.id === 'autoAddons') {
+    for (const t of selected()) preferences(t)[el.id] = el.checked;
+    $(el.id + 'Help').querySelector('strong').hidden = true;
+    if ($('mixedHelp')) $('mixedHelp').hidden = setting('updates') !== null && setting('autoAddons') !== null
+  }
   if (el.id === 'trust') {
     trust = el.checked;
     document.querySelector('[data-a=confirm]').disabled = !trust || selected().some(isBad)
   }
-  if (el.id === 'em') $('path').value = folder(el.value);
+  if (el.id === 'em') {
+    $('path').value = folder(el.value);
+    $('path').removeAttribute('aria-invalid');
+    $('err').textContent = ''
+  }
   if (el.hasAttribute('data-index')) {
     const t = targets[+el.dataset.index];
     if (el.checked)
       sel.add(t);
     else
       sel.delete(t);
-    $('count').textContent = sel.size + ' selected';
+    $('count').textContent = locationCount();
     document.querySelector('[data-a=options]').disabled = !sel.size
   }
 });
@@ -561,7 +593,7 @@ document.addEventListener('keydown', e => {
   }
   if (e.key === 'Enter' && !e.target.closest('button,a,input,select,pre') && !e.repeat) {
     e.preventDefault();
-    document.querySelector('footer .primary:enabled')?.click()
+    document.querySelector('footer .primary:enabled, .welcome [data-a="begin"]')?.click()
   }
 });
 init();

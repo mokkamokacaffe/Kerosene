@@ -92,17 +92,29 @@ const make = (n, v = '', path = folder(n)) => ({
   backup: false,
   replace: false
 });
-let scene, screen, targets, sel, action, terms, tab, backTo, stack, logVisible, attempt, timer, scanning,
-    done, stepTitle, ended, rollback, progress, origin;
+let scene, screen, targets, sel, action, terms, tab, stack, logVisible, attempt, timer, scanning,
+    done, rollback, progress;
 const selected = () => targets.filter(t => sel.has(t));
 const installed = () => targets.filter(t => t.v);
 const sample = ['Night Drive', 'Photo Tools', 'Radio Pack'];
-let plugins, trust, updates, autoAddons;
+let plugins, trust, drafts;
 function clearOptions() {
   plugins = new Set();
   trust = false;
-  updates = true;
-  autoAddons = false
+  drafts = new Map()
+}
+// Each location keeps its own draft through Back, rescans and changes to the selection.
+function preferences(t) {
+  if (!drafts.has(t)) drafts.set(t, {updates: t.updates ?? true, autoAddons: t.autoAddons ?? false});
+  return drafts.get(t)
+}
+function setting(id) {
+  const values = new Set(selected().map(t => preferences(t)[id]));
+  return values.size === 1 ? values.values().next().value : null
+}
+function updateSummary({updates, autoAddons}) {
+  return 'Update checks ' + (updates ? 'on' : 'off') + ' · Automatic Workshop addon updates ' +
+      (autoAddons ? 'on' : 'off')
 }
 const verbs = {
   setup: 'Install',
@@ -118,6 +130,19 @@ const op = t => action === 'addons' ? 'Addons only' :
     !t.v                            ? 'Install' :
     t.v === version                 ? 'Repair' :
                                       'Update';
+function taskVerb() {
+  const locations = selected();
+  const ops = new Set(locations.map(op));
+  if (ops.size > 1) return 'Apply changes';
+  return action === 'setup' && locations.length ? op(locations[0]) : verbs[action]
+}
+function plan(t) {
+  if (action === 'addons') return 'Keep v' + t.v;
+  if (action === 'remove') return 'Remove v' + t.v;
+  return op(t) + ' ' + (t.v && t.v !== version ? 'v' + t.v + ' → ' : '') + 'v' + version
+}
+const targetLabel = (t, note = '') => '<strong>' + t.n + '</strong>' + (note ? ' · ' + note : '') +
+    '<div class="muted path">' + esc(t.path) + '</div>';
 const isBad = t => t.running || t.locked || (t.conflict && !t.consent);
 function init(s = 'fresh') {
   stop();
@@ -125,6 +150,7 @@ function init(s = 'fresh') {
   targets = s === 'none' ? [] : [make('LARP'), make('VODKA')];
   clearOptions();
   if (s === 'mixed' || s === 'maintenance' || s === 'addons') targets[0].v = old;
+  if (s === 'mixed') Object.assign(targets[0], {updates: false, autoAddons: true});
   if (s === 'addons') {
     action = 'addons';
     sel = new Set([targets[0]]);
@@ -133,7 +159,6 @@ function init(s = 'fresh') {
     attempt = 0;
     tab = 0;
     done = [];
-    ended = false;
     show('select');
     return
   }
@@ -152,7 +177,6 @@ function init(s = 'fresh') {
   stack = [];
   sel = new Set(targets);
   done = [];
-  ended = false;
   show(s === 'maintenance' ? 'manage' : 'welcome')
 }
 function stop() {
@@ -174,25 +198,23 @@ function show(next) {
   const h = document.querySelector('h1');
   if (h) h.focus({preventScroll: true})
 }
-function panel(label, num, html, controls) {
-  const stepNames = ['Welcome', 'Licence', 'Locations', 'Review', 'Finish'];
-  $('steps').innerHTML = '<div class="stepRow"><b>' + label + '</b><div class="bars" aria-label="Step ' +
-      num + ' of 5">' +
-      stepNames
-          .map(
-              (x, j) => '<span class="' +
-                  (j + 1 === num ? 'current' :
-                       j < num   ? 'past' :
-                                   '') +
-                  '"></span>')
-          .join('') +
-      '</div></div>';
+function panel(label, html, controls) {
+  const stages = ['terms', 'select', 'options', 'review', 'finish'].filter(
+      s => (s !== 'terms' || !['remove', 'addons'].includes(action)) &&
+          (s !== 'options' || action !== 'remove'));
+  const step = stages.indexOf(['progress', 'failed'].includes(screen) ? 'review' : screen);
+  const bars = stages.map((_, j) => '<span class="' +
+      (j === step ? 'current' : j < step ? 'past' : '') + '"></span>').join('');
+  $('steps').innerHTML = '<div class="stepRow"><b>' +
+      (step >= 0 ? 'Step ' + (step + 1) + ' of ' + stages.length + ' · ' : '') + label + '</b>' +
+      (step >= 0 ? '<div class="bars" aria-hidden="true">' + bars + '</div>' : '') +
+      '</div>';
   $('content').innerHTML = '<article>' + html + '</article>';
   $('foot').innerHTML = controls;
 }
 const space = '<div class="spacer"></div>';
-function nav(a = 'next', name = 'Next', disable = false, allow = true) {
-  return btn('cancel', 'Cancel') + space + (allow ? btn('back', 'Back', 'secondary') : '') +
+function nav(a, name, disable = false) {
+  return btn('cancel', 'Cancel') + space + btn('back', 'Back', 'secondary') +
       btn(a, name + ' ' + ic('right'), 'primary', disable)
 }
 function start(a) {
@@ -206,33 +228,50 @@ function start(a) {
   go(a === 'remove' || a === 'addons' ? 'select' : 'terms')
 }
 function eligible() {
-  return targets.filter(
-      t => action === 'setup' ||
-          (action === 'add'        ? !t.v :
-               action === 'update' ? t.v && t.v !== version :
-                                     !!t.v))
+  return targets.filter(t => {
+    if (action === 'setup') return !t.v || t.v === version || t.v === old;
+    if (action === 'add') return !t.v;
+    if (action === 'update') return t.v === old;
+    if (action === 'repair') return t.v === version;
+    return !!t.v
+  })
+}
+function locationCount() {
+  return sel.size ? sel.size + ' of ' + eligible().length + ' selected' :
+                    'Select at least one location to continue.'
+}
+function noCopies() {
+  panel(
+      'Offline preview',
+      heading('No Kerosene copies found',
+              'This example starts without Kerosene. Install it first, or try a scenario with an existing copy.') +
+          '<div class="stack">' +
+          row('begin', 'layers', 'Install Kerosene', 'Choose an emulator and review the setup options.') +
+          row('scene:' + (screen === 'manage' ? 'maintenance' : 'addons'), 'flask', 'Try an installed copy',
+              'Reset the preview with sample installations.') + '</div>',
+      btn('cancel', 'Close') + space + btn('back', 'Back', 'secondary'))
 }
 function render() {
   if (screen === 'welcome') {
     panel(
-        'Step 1 of 5', 1,
+        'Offline preview',
         '<div class="welcome">' +
             heading(
                 'Welcome to<br><span class="accent">Kerosene Setup</span>',
-                'Get the GTA VI story mode menu ready to use with your favourite emulator.') +
+                'Try setting up the GTA VI story mode menu. This preview uses sample folders and leaves your PC unchanged.') +
             '<div class="features">' +
             row('begin', 'layers', 'Install Kerosene',
-                'Include ViceHook, controller support and optional addons.') +
-            row('task:addons', 'add', 'Install addons only', 'Add plugins to an existing installation.') +
+                'Choose your emulator. Setup includes ViceHook and controller support.') +
+            row('task:addons', 'add', 'Install addons only', 'Add plugins to a copy you already have.') +
             row('manage', 'repair', 'Manage installations',
-                'Check for updates, repair or uninstall an existing copy.') +
+                'Update, repair or remove Kerosene.') +
             '</div></div>',
-        nav('begin', 'Next', false, false));
+        btn('cancel', 'Close') + space + btn('guide', ic('help') + ' Before you start', 'link'));
     return
   }
   if (screen === 'terms') {
     panel(
-        'Step 2 of 5', 2,
+        'Licence',
         heading(
             'Licence & notices',
             'Kerosene is for offline story mode only. Review the included licences before continuing.') +
@@ -244,56 +283,67 @@ function render() {
             '<pre tabindex="0" aria-label="Licence text">' + esc(docs[tab]) +
             '</pre><label class="agree"><input type="checkbox" id="terms" ' + (terms ? 'checked' : '') +
             '>I accept the licences and understand the story mode restriction.</label>',
-        nav('locate', 'Next', !terms));
+        nav('locate', 'Find emulators', !terms));
     return
   }
   if (screen === 'manage') {
+    const copies = installed(), older = copies.filter(t => t.v === old);
+    const current = copies.filter(t => t.v === version), damaged = current.filter(t => t.damaged);
+    if (!copies.length) return noCopies();
     panel(
-        'Maintenance', 1,
+        'Maintenance',
         heading(
             'Manage Kerosene',
-            installed().length + ' installation' + (installed().length === 1 ? '' : 's') +
-                ' found. Choose what you’d like to do.') +
-            '<div class="stack">' +
-            row('task:update', 'update', 'Update Kerosene',
-                installed().some(t => t.v !== version) ? 'Upgrade older copies to v' + version + '.' :
-                                                         'All installed copies are up to date.') +
-            row('task:repair', 'repair', 'Repair installation',
-                'Verify files and replace missing components.') +
+            copies.length + ' simulated installation' + (copies.length === 1 ? '' : 's') + ' · ' +
+                btn('inventory', 'View versions and folders', 'link')) +
+            '<div class="stack maintenance">' +
+            (older.length ? row('task:update', 'update', 'Update Kerosene',
+                'Get v' + version + ' for ' + older.map(t => t.n).join(', ') + '.') : '') +
+            (current.length ? row('task:repair', 'repair', 'Repair installation',
+                damaged.length ? 'Missing files in ' + damaged.map(t => t.n).join(', ') + '.' :
+                                 'Check for missing or damaged files.') : '') +
             row('task:addons', 'layers', 'Install addons only', 'Keep your current menu and settings.') +
-            row('task:add', 'add', 'Add another emulator', 'Install Kerosene in another location.') +
-            row('task:remove', 'remove', 'Uninstall Kerosene', 'Keep personal data and shared components.') +
-            '</div>' + btn('inventory', 'View installed versions', 'link'),
-        btn('cancel', 'Close') + space + btn('updates', 'Check for updates', 'secondary'));
+            row('task:add', 'add', 'Add another emulator', 'Install a new copy in a different folder.') +
+            row('task:remove', 'remove', 'Uninstall Kerosene', 'Keep your saves, settings and addons.') +
+            '</div>',
+        (stack.length ? btn('back', 'Back') : btn('cancel', 'Close')) + space +
+            btn('updates', ic('update') + ' Check for updates', 'secondary'));
     return
   }
+  if (screen === 'emptyAddons') return noCopies();
   if (screen === 'select') {
     const many = eligible(), choosing = ['setup', 'add'].includes(action);
+    if (!many.length && !choosing) return noCopies();
     let title = choosing    ? 'Choose emulators' :
         action === 'addons' ? 'Install addons only' :
         action === 'remove' ? 'Select copies to remove' :
         action === 'update' ? 'Update Kerosene' :
                               'Repair Kerosene';
-    const help = choosing ?
-        'Select one or more locations. Setup chooses the right package for each emulator.' :
+    const help = action === 'setup' && many.some(t => t.v) ?
+        'Select folders to install, update or repair. Existing Kerosene files will be backed up before replacement.' :
+        choosing ?
+        'Select the folders you use to start the game. Setup chooses the right files for each emulator.' :
         action === 'remove' ?
         'Only the selected copies of Kerosene will be removed.' :
         action === 'addons' ?
         'Select one or more existing installations. Kerosene and ViceHook will stay as they are.' :
-        'Choose which installations to ' + verbs[action].toLowerCase() + '.';
+        action === 'repair' ?
+        'Repair copies of v' + version + '. For older versions, choose Update in Manage Kerosene.' :
+        'Select the copies to update to v' + version + '. Your settings and saves will be kept.';
     panel(
-        'Step 3 of 5', 3,
-        heading(title, help) +
+        'Locations',
+        heading(!scanning && !many.length ? (action === 'add' ? 'Add another emulator' : 'No emulators found') : title,
+                !scanning && !many.length ? 'Add an example folder to continue. This preview can’t search your PC.' : help) +
             (scanning ?
                  '<div class="lines"><div class="line"><span class="spin">' + ic('spin') +
-                     '</span>Checking saved locations and common folders…</div></div>' :
+                     '</span>Looking for sample emulator folders…</div></div>' :
                  (many.length ?
                       '<div class="stack">' +
                           many.map(t => {
                                 const badge = t.damaged ? 'Missing files' : t.v ? op(t) : 'New install';
                                 return '<label class="choice"><input type="checkbox" data-index="' +
                                     targets.indexOf(t) + '" ' + (sel.has(t) ? 'checked' : '') +
-                                    '><div class="details"><h3>' + t.n + '</h3><p>' + esc(t.path) + '</p>' +
+                                    '><div class="details"><h3>' + t.n + '</h3><p class="path">' + esc(t.path) + '</p>' +
                                     (t.v ? '<p>Kerosene v' + t.v + '</p>' : '') + '</div><span class="pill ' +
                                     (t.damaged ? 'amber' :
                                          !t.v  ? 'ok' :
@@ -302,30 +352,32 @@ function render() {
                               })
                               .join('') +
                           '</div>' :
-                      info(
-                          choosing ?
-                              'No new installations found. Browse to the folder containing your emulator.' :
-                              'No eligible copies. ' + btn('begin', 'Install Kerosene', 'link') + ' or ' +
-                                  btn('scene:maintenance', 'try an installed copy', 'link'))) +
-                     (choosing ? '<div class="h">' + btn('browse', ic('folder') + ' Browse…', 'small') +
+                      info('Choose <strong>Add folder</strong>, select an emulator and use its example path. The folder should contain the emulator you start the game with.')) +
+                     (choosing ? '<div class="h browse">' + btn('browse', ic('folder') + ' Add folder…', 'small') +
                               btn('rescan', ic('reset') + ' Search again', 'link') + '</div>' :
                                  '') +
-                     '<div class="muted" style="margin-top:14px" id="count">' + sel.size + ' selected</div>'),
+                     (many.length ? '<div class="muted" role="status" id="count">' + locationCount() + '</div>' : '')),
         nav('options', action === 'remove' ? 'Review' : 'Next', !sel.size || scanning));
     return
   }
   if (screen === 'options') {
     const solo = action === 'addons';
-    const option = (id, label, value, help) => '<label class="agree"><input type="checkbox" id="' + id +
-        '" ' + (value ? 'checked' : '') + '>' + label + '</label><div class="muted">' + help + '</div>';
+    const option = (id, label, help) => {
+      const value = setting(id);
+      return '<label class="agree"><input type="checkbox" id="' + id + '" aria-describedby="' + id +
+          'Help" ' + (value ? 'checked' : '') + '>' + label + '</label><div class="muted optionHelp" id="' +
+          id + 'Help"><strong class="amber" ' + (value === null ? '' : 'hidden') +
+          '>Different settings. </strong>' + help + '</div>'
+    };
     let ui =
         heading(
             solo ? 'Choose your addons' : 'Addons & updates',
-            'Try sample folders from the Addons folder beside Setup or choose individual plugins. No files are read.') +
+            (solo ? 'Choose at least one sample addon' : 'Addons are optional. You can install them later') +
+                (solo ? ' for ' + sel.size + ' selected location' + (sel.size === 1 ? '' : 's') : '') + '.') +
         '<div class="h" style="margin:17px 0 10px">' +
         btn('folders', ic('folder') + ' Add folder…', 'small') +
-        btn('nearby', ic('scan') + ' Find nearby', 'small') + '</div>' +
-        (plugins.size ? '<div class="lines">' +
+        btn('nearby', ic('scan') + ' Find nearby addons', 'small') + '</div>' +
+        (plugins.size ? '<div class="lines pluginList">' +
                  [...plugins]
                      .map(
                          i => line(
@@ -334,29 +386,39 @@ function render() {
                              btn('drop:' + i, 'Remove', 'link'), 'layers'))
                      .join('') +
                  '</div>' :
-                        info(
-                            solo ? 'Add one or more plugins to continue. Only addon files will change.' :
-                                   'Addons are optional. You can also install them later.'));
-    if (!solo)
-      ui += option(
-                'updates', 'Keep Kerosene up to date', updates,
-                'Check automatically in game. You choose when to install a release.') +
+                        info('Use Add folder for one sample or Find nearby addons for both examples beside Setup. No files are read.'));
+    if (!solo) {
+      const mixed = setting('updates') === null || setting('autoAddons') === null;
+      ui += (sel.size > 1 ? '<p class="muted scope">Changes apply to all ' + sel.size +
+                                ' folders. <span id="mixedHelp" ' + (mixed ? '' : 'hidden') +
+                                '>Leave a box with a dash unchanged to keep each folder’s setting.</span></p>' : '') +
           option(
-                'autoAddons', 'Automatic updates for Workshop addons', autoAddons,
-                'Workshop can update eligible addons at startup. Local-only plugins are excluded.');
-    panel('Step 3 of 5', 3, ui, nav('review', 'Review', solo && !plugins.size));
+                'updates', 'Check for Kerosene updates',
+                'Get a notice in game. You decide when to install.') +
+          option(
+                'autoAddons', 'Update Workshop addons automatically',
+                'Update at startup. This excludes local addons.');
+    }
+    panel('Options', ui, nav('review', 'Review', solo && !plugins.size));
+    if (!solo) {
+      for (const id of ['updates', 'autoAddons']) $(id).indeterminate = setting(id) === null
+    }
     return
   }
   if (screen === 'review') {
-    const a = selected(), block = a.some(isBad), remove = action === 'remove', v = verbs[action];
+    const a = selected(), block = a.some(isBad), remove = action === 'remove', v = taskVerb();
+    const settings = !remove && action !== 'addons';
+    const mixed = settings && (setting('updates') === null || setting('autoAddons') === null);
     let b = heading(
-        block ? 'One more step' : 'Ready to ' + v.toLowerCase(),
-        remove ? 'Review the selected copies before removing Kerosene.' :
-                 'Check the locations and components before continuing.');
-    b += '<div class="lines">' +
+        block ? 'Check these locations' : 'Ready to ' + v.toLowerCase(),
+        block ? 'Resolve the warning or skip that folder to continue.' :
+            'Review ' + a.length + ' selected folder' + (a.length === 1 ? '' : 's') +
+                '. These changes are simulated.');
+    b += '<div class="lines reviewList">' +
         a.map(
              t => line(
-                 '<strong>' + t.n + '</strong> · ' + op(t) + '<div class="muted">' + esc(t.path) + '</div>',
+                 targetLabel(t, plan(t)) + (mixed ? '<div class="muted">' +
+                     updateSummary(preferences(t)) + '</div>' : ''),
                  btn('files:' + targets.indexOf(t), 'Details', 'link'), isBad(t) ? 'warn' : 'circle',
                  isBad(t) ? 'amber' : 'ok'))
             .join('') +
@@ -387,17 +449,14 @@ function render() {
                   'Keep saves, settings, themes, bookmarks and addons. Restore backed-up loaders where available. Shared ViceHook files stay in place.' :
                   action === 'addons' ?
                   'Keep existing Kerosene, ViceHook and settings. Only the selected addon files will change.' :
-                  'Kerosene v' + version + ' and ViceHook. Replaced files are backed up. Update checks ' +
-                      (updates ? 'on' : 'off') + ' · Automatic Workshop addon updates ' +
-                      (autoAddons ? 'on' : 'off') + '.');
+                  'Includes ViceHook. Replaced files are backed up. Your saves stay in place.' +
+                      (mixed ? '' : '<br>' + updateSummary(preferences(a[0])) + '.'));
     if (plugins.size)
-      b += '<div class="lines">' +
-          [...plugins]
-              .map(i => line(sample[i].replaceAll(' ', '') + '.asi', 'Example addon', 'layers'))
-              .join('') +
+      b += '<div class="addonSummary"><strong>Sample addons</strong> · ' +
+          [...plugins].map(i => sample[i].replaceAll(' ', '') + '.asi').join(', ') +
           '</div><label class="agree"><input type="checkbox" id="trust" ' + (trust ? 'checked' : '') +
           '>I trust these addons. Native plugins run code as my Windows account.</label>';
-    panel('Step 4 of 5', 4, b, nav('confirm', v, block || (plugins.size && !trust)));
+    panel('Review', b, nav('confirm', v, block || (plugins.size && !trust)));
     return
   }
   if (screen === 'progress') {
@@ -406,7 +465,7 @@ function render() {
   }
   if (screen === 'failed') {
     panel(
-        'Step 4 of 5', 4,
+        'Rolled back',
         '<div class="bigIcon error">' + ic('reset') + '</div>' +
             heading(
                 'Changes rolled back',
@@ -424,19 +483,21 @@ function render() {
   if (screen === 'finish') {
     const removed = action === 'remove';
     panel(
-        'Step 5 of 5', 5,
+        'Preview complete',
         '<div class="bigIcon">' + ic('check') + '</div>' +
             heading(
                 removed                 ? 'Kerosene removed' :
                     action === 'addons' ? 'Addons installed' :
-                                          'You’re good to go!',
+                    done.every(t => t.kind === 'Repair') ? 'Kerosene repaired' :
+                    done.every(t => t.kind === 'Update') ? 'Kerosene updated' :
+                                              'Setup complete',
                 removed ?
-                    'Personal data has been kept. Other mods and shared components are untouched.' :
-                    'Launch your game as usual. In story mode, use the key shown beside your emulator.') +
+                    'Your saves, settings and addons were kept in the simulation. No files changed on your PC.' :
+                    'No files changed on your PC. After a real installation, use the key beside your emulator in offline story mode.') +
             '<div class="lines">' +
             done.map(
                     t => line(
-                        '<strong>' + t.n + '</strong> · ' + t.outcome,
+                        targetLabel(t, t.outcome),
                         removed ? '' : '<span class="key">' + key(t.n) + '</span>'))
                 .join('') +
             '</div>' +
@@ -452,7 +513,7 @@ function render() {
   }
   if (screen === 'closed') {
     panel(
-        'Preview', 1,
+        'Preview',
         heading(
             'Setup closed',
             'The preview keeps your simulated changes until you reset it or reload this page.') +

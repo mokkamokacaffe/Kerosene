@@ -36,6 +36,70 @@ namespace KeroseneSetup
             check.IsChecked = true;
             check.RaiseEvent(new RoutedEventArgs(CheckBox.ClickEvent));
         }
+        internal void CheckNavigation(string folder)
+        {
+            Welcome();
+            Proceed();
+            Tests.Is(!primary.IsEnabled && steps.Children.OfType<TextBlock>().Single().Text.Contains("1  OF  5"),
+                     "fresh install starts at the licence gate");
+            Accept();
+            Proceed();
+            Tests.Is(!primary.IsEnabled, "an empty scan cannot continue");
+            AddTarget(folder);
+            AddTarget(folder);
+            Tests.Is(targets.Count == 1 && selected.Count == 1, "duplicate folder choices select one copy");
+            var original = selected.Single();
+            RefreshTargets(IncludeManualFolders(new List<Target>()), true);
+            Tests.Is(selected.Single() != original && selected.Single().Mods == original.Mods,
+                     "a new scan revalidates a manually selected folder");
+            RefreshTargets(IncludeManualFolders(new List<Target> { original }), true);
+            Tests.Is(targets.Count == 1 && selected.Single() == original, "automatic and manual matches combine");
+            Proceed();
+            foreach (var box in page.Children.OfType<CheckBox>())
+            {
+                box.IsChecked = !box.IsChecked;
+                box.RaiseEvent(new RoutedEventArgs(CheckBox.ClickEvent));
+            }
+            Tests.Is(updates == false && autoAddons == true, "the two update choices are independent");
+            goBack.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            RefreshTargets(IncludeManualFolders(new List<Target>()), true);
+            Proceed();
+            Tests.Is(updates == false && autoAddons == true, "Back and search retain edited update choices");
+            Directory.CreateDirectory(Path.GetDirectoryName(original.Settings));
+            File.WriteAllText(original.Settings, "update_check=1\r\nworkshop_auto_addons=0\r\n");
+            RefreshTargets(IncludeManualFolders(new List<Target>()), true);
+            Proceed();
+            Tests.Is(updates == true && autoAddons == false,
+                     "rescan reloads update choices when settings changed outside Setup");
+            RefreshTargets(new List<Target>(), true);
+            Tests.Is(!primary.IsEnabled && selected.Count == 0, "a missing installation loses its selection");
+            targets.Add(original);
+            original.Version = source.Tag;
+            Start(Mode.Update, true);
+            Accept();
+            Proceed();
+            Tests.Is(!primary.IsEnabled && selected.Count == 0, "current copy excluded from Update");
+            original.Version = "0.1.0";
+            Tests.Is(Unavailable(original) == null, "Update offers an older copy");
+            Start(Mode.Repair, true);
+            Tests.Is(Unavailable(original) != null, "Repair explains an older copy");
+            original.Version = source.Tag;
+            Tests.Is(Unavailable(original) == null, "Repair offers a matching copy");
+            Start(Mode.Install, true);
+            Tests.Is(Unavailable(original) != null, "add another emulator skips installed copies");
+            Start(Mode.Addons);
+            Tests.Is(steps.Children.OfType<TextBlock>().Single().Text.Contains("1  OF  4"),
+                     "addon flow starts at step one of four");
+            Start(Mode.Remove);
+            Tests.Is(!primary.IsEnabled && steps.Children.OfType<TextBlock>().Single().Text.Contains("1  OF  3"),
+                     "uninstall has three steps and never preselects a copy");
+            busy = true;
+            Stop();
+            Tests.Is(closeWhenIdle && buttons.Children.OfType<TextBlock>().Any(),
+                     "close during a scan is acknowledged and deferred");
+            busy = false;
+            closeWhenIdle = false;
+        }
         internal void CheckFlow(Target item, Addon plugin)
         {
             targets.Add(item);
@@ -317,6 +381,9 @@ namespace KeroseneSetup
             {
             }
             Is(Files.Text(mod) == "external edit", "preserve edits made during review");
+            var navigation = new Wizard(d, true);
+            navigation.CheckNavigation(FileAt(@"navigation\bin\larp-nav-fixture.exe"));
+            navigation.Close();
             var ui = new Wizard(d, true);
             ui.CheckFlow(d.Identify(FileAt(@"ui\bin\larp-setup-ui.exe")), one);
             ui.Close();

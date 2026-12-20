@@ -55,7 +55,10 @@ namespace KeroseneSetup
         readonly TextBlock tag = Text("", 12, true, Muted);
         readonly ControlTemplate buttonTemplate;
         Button primary;
+        Button goBack;
+        bool editing;
         bool busy;
+        bool closeWhenIdle;
         readonly bool testing;
         CancellationTokenSource cancellation;
 
@@ -209,13 +212,21 @@ namespace KeroseneSetup
                     e.Cancel = true;
                     Stop();
                 }
+                else if (editing && !closeWhenIdle && !testing &&
+                         MessageBox.Show(this, "Discard your selections and close Setup?", Title,
+                                         MessageBoxButton.YesNo, MessageBoxImage.Question,
+                                         MessageBoxResult.No) != MessageBoxResult.Yes)
+                    e.Cancel = true;
             };
             PreviewKeyDown += (s, e) =>
             {
                 if (e.Key == Key.Escape)
                 {
+                    e.Handled = true;
                     if (busy)
                         Stop();
+                    else if (goBack != null)
+                        goBack.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                     else
                         Close();
                 }
@@ -229,7 +240,7 @@ namespace KeroseneSetup
         {
             MessageBox.Show(
                 this,
-                "For offline story mode on Windows x64. Close your emulator and select its folder, not the retail game folder.\n\n" +
+                "For offline story mode on Windows x64. Close your emulator and select the folder containing its launcher.\n\n" +
                     "Place one extracted plugin per subfolder of Addons beside Setup or browse to each folder. Addons run code in your game. Only use trusted sources.\n\n" +
                     "Automatic checks notify you in Kerosene. Use Check for updates here to get a verified release from ACDevkit/Kerosene on GitHub. Workshop manages its own addon updates.\n\n" +
                     "Setup saves backups and file lists under\n" + discovery.Home +
@@ -239,7 +250,7 @@ namespace KeroseneSetup
         Button ButtonFor(string title, Action click, bool hot = false, bool quiet = false)
         {
             var b = new Button { Content = title,
-                                 Foreground = Paint(Ink),
+                                 Foreground = Paint(hot ? "#100F19" : Ink),
                                  Cursor = Cursors.Hand,
                                  Template = buttonTemplate,
                                  Background = hot ? Sunset() : Paint(quiet ? "#00000000" : "#252130"),
@@ -259,7 +270,7 @@ namespace KeroseneSetup
                     Error(ex);
                 }
             };
-            AutomationProperties.SetName(b, title);
+            AutomationProperties.SetName(b, title == "✕" ? "Close Setup" : title == "—" ? "Minimise" : title);
             return b;
         }
         void Error(Exception e)
@@ -268,21 +279,39 @@ namespace KeroseneSetup
                 throw new InvalidOperationException("Test wizard error", e);
             MessageBox.Show(this, e.Message, Title, MessageBoxButton.OK, MessageBoxImage.Warning);
         }
-        void Begin(int step, string heading, string info)
+        void Begin(int step, string heading, string info, bool working = false)
         {
             page.Children.Clear();
             steps.Children.Clear();
             buttons.Children.Clear();
+            goBack = null;
             primary = null;
+            editing = step > 0 && step < 5;
             scroll.ScrollToTop();
             tag.Text = "v" + source.Tag;
-            steps.Children.Add(Text("STEP  " + step + "  OF  5     ", 12, true, Coral));
-            for (int i = 1; i <= 5; i++)
-                steps.Children.Add(
-                    new Border { CornerRadius = new CornerRadius(2), Height = 4,
-                                 Width = Math.Min(80, Math.Max(10, (Math.Min(Width, 610) - 205) / 5)),
-                                 Margin = new Thickness(0, 0, 7, 0),
-                                 Background = i == step ? Sunset() : Paint(i < step ? "#944259" : "#342F41") });
+            if (step == 0)
+                steps.Children.Add(Text(working ? "PLEASE WAIT" : "GET STARTED", 12, true, Coral));
+            else
+            {
+                // Addons skip licences. Uninstall also skips the addon and update options.
+                int skip = mode == Mode.Remove ? (step >= 4 ? 2 : 1) : mode == Mode.Addons ? 1 : 0;
+                int total = mode == Mode.Remove ? 3 : mode == Mode.Addons ? 4 : 5;
+                step -= skip;
+                steps.Children.Add(Text("STEP  " + step + "  OF  " + total + "     ", 12, true, Coral));
+                for (int i = 1; i <= total; i++)
+                    steps.Children.Add(new Border {
+                        CornerRadius = new CornerRadius(2), Height = 4,
+                        Width = Math.Min(80, Math.Max(10, (Math.Min(Width, 610) - 205) / total)),
+                        Margin = new Thickness(0, 0, 7, 0),
+                        Background = i == step ? Sunset() : Paint(i < step ? "#944259" : "#342F41")
+                    });
+            }
+            if (IsLoaded && !testing)
+                Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Input, new Action(() =>
+                {
+                    if (!busy && IsActive)
+                        page.MoveFocus(new TraversalRequest(FocusNavigationDirection.First));
+                }));
             if (heading != null)
                 Add(Text(heading, 31, true), 0, 6);
             if (info != null)
@@ -303,11 +332,14 @@ namespace KeroseneSetup
         {
             buttons.Children.Add(ButtonFor("Cancel", Close, false, true));
             if (back != null)
-                buttons.Children.Add(ButtonFor("Back", back));
+            {
+                goBack = ButtonFor("Back", back);
+                buttons.Children.Add(goBack);
+            }
             primary = ButtonFor(title, go, true);
             buttons.Children.Add(primary);
         }
-        void Card(string symbol, string title, string message, Action click)
+        Button Card(string symbol, string title, string message, Action click)
         {
             var b = ButtonFor(title, click);
             b.HorizontalContentAlignment = HorizontalAlignment.Stretch;
@@ -318,7 +350,9 @@ namespace KeroseneSetup
             copy.Children.Add(Text(message, 13, false, Muted));
             Put(g, copy, 1);
             b.Content = g;
+            AutomationProperties.SetHelpText(b, message);
             Add(b);
+            return b;
         }
         CheckBox Choice(string label, bool? value, Action<bool?> change, bool mixed = false)
         {

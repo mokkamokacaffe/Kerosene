@@ -12,7 +12,7 @@ To try the flow first, download the HTML file and open it in your browser. **Sce
 
 1. Close your game and emulator. Keep a separate backup if you have a custom menu build. This installer contains the upstream release, so replacing a custom `Kerosene.asi` can remove its extra features.
 2. Run `Kerosene-Setup.exe`, choose **Install Kerosene** and read the licences.
-3. Choose one or more emulator locations. Check the destination paths, especially if you have multiple copies. If a location is missing, choose **Browse** or paste a path to the emulator. The retail content folder alone cannot identify the mod loader.
+3. Choose one or more emulator locations. Check the destination paths, especially if you have multiple copies. If a location is missing, choose **Browse** or paste a path to the emulator and press Enter. **Search again** rechecks folders you added and keeps valid selections. The retail content folder alone cannot identify the mod loader.
 4. Optionally select addons and update preferences. Open **Review** to inspect the file list. Confirm any replacements, then choose **Install**.
 5. Launch the game as usual. The completion page lists the default menu key for each location. For LARP and VODKA it is **F4** or **RB + D-pad Left** on an Xbox controller.
 
@@ -50,14 +50,14 @@ Only approve plugins you trust. They can run native code with your Windows permi
 
 | Choice | What happens |
 | --- | --- |
-| Keep Kerosene up to date | Sets `update_check` in `mods\Kerosene\settings.ini`. Kerosene checks for a release at game startup and notifies you. You choose when to install it. |
+| Automatically check for Kerosene updates | Sets `update_check` in `mods\Kerosene\settings.ini`. Kerosene checks for a release at game startup and notifies you. You choose when to install it. |
 | Automatic updates for Workshop addons | Sets `workshop_auto_addons`. Off on a fresh install. Workshop needs its own consent and startup checks enabled. Only eligible Workshop addons can update this way. |
 | Manage installations → Check for updates | Contacts the public ACDevkit/Kerosene GitHub release endpoint. If a newer supported release exists, Setup compares the release checksum list with the GitHub asset digests. Choose Update to review the newer package. |
-| Update | Checks the chosen ZIP against SHA-256 before applying it. Setup rejects known downgrades. If a release changes the package format, use the upstream installer. |
-| Repair | Restores missing or different package files for an installed version. If the main ASI is missing, use Install. |
+| Update | Offers recognised copies older than the selected release. Setup checks the ZIP against its SHA-256 before applying it. |
+| Repair | Restores missing or changed package files when the installed version matches the selected release. If the main ASI is missing, use Install. |
 | Uninstall | Keeps personal settings, addons and changed data. Removes matching managed files and preserves shared dependencies. Without a receipt it can remove only an exact match of the selected stock ASI. |
 
-A mixed checkbox leaves each copy’s preference alone. Setup does not add a scheduled task, install a service or sign you up for Workshop. Addon-only mode leaves both preferences untouched.
+A mixed checkbox keeps each copy’s current preference. **Back** keeps edited choices for the same locations. If you change the selected folders or their settings change outside Setup, review the options again. Addon-only mode leaves both preferences untouched. Setup does not add a scheduled task, install a service or sign you up for Workshop.
 
 Setup saves its receipts, original loaders and backup indexes under `%LOCALAPPDATA%\Kerosene\Setup`. A full install also updates the upstream `installs.txt` list one level up. Each backup's `files.txt` maps numbered backups to original paths and before/after hashes. Keep this private as paths may include a Windows username. Cancellation and caught write errors trigger rollback. A power loss or process termination may require manual recovery from the index. Do not remove the backups before verifying the install.
 
