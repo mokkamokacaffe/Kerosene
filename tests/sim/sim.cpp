@@ -457,6 +457,7 @@ static std::function<void(uint32_t)> g_simOnWear;  // called after a piece is pu
 static int g_simInvId = 0;  // 0.13.0: an inventory id as the game gives it (Jason's was negative); 0: the usual 7
 static bool g_simProfileArmour = false;  // the health test: the armour profile native gives vital 1 a max  // the health test: an inventory id for the player (a story character), -1 as before
 static std::map<uint64_t, int> g_hp;
+static std::map<uint64_t, int> g_simMaxHp;
 // Super Punch (0.14.0, codeApe-7's #227): you in melee with a target, a grapple, TASK_KNOCKED_OUT (a ragdoll at once, its
 // health 10 from the next frame, as in game), a vehicle model's size and a vehicle's body condition.
 static bool g_simMelee = false;
@@ -839,7 +840,7 @@ uint64_t* nativeCall() {
     else if (n == "SET_TRANSITION_TIMECYCLE_MODIFIER") { g_tcMod = uint32_t(c[0]); g_tcIdx = int(g_tcMod % 200); }
     else if (n == "CLEAR_TIMECYCLE_MODIFIER") { g_tcMod = 0; g_tcIdx = -1; }
     else if (n == "GET_TIMECYCLE_MODIFIER_INDEX") g_ret[0] = uint64_t(int64_t(g_tcIdx));
-    else if (n == "GET_ENTITY_MAX_HEALTH") g_ret[0] = 200;
+    else if (n == "GET_ENTITY_MAX_HEALTH") g_ret[0] = g_simMaxHp.count(E(0)) ? g_simMaxHp.at(E(0)) : 200;
     else if (n == "GET_ENTITY_HEALTH") g_ret[0] = g_healthModel && g_hp.count(E(0)) ? uint64_t(g_hp[E(0)]) : 200;
     else if (n == "SET_ENTITY_HEALTH" && g_healthModel) g_hp[E(0)] = int(c[2]);
     else if (n == "VI_GET_PED_VITAL_MAX") { const float v = g_vitalMax[{E(0), int(c[2])}]; memcpy(&g_ret[0], &v, 4); }
@@ -1835,8 +1836,42 @@ static int heatRun() {
 // and no vest at all (it says so after 15 s). Every native's cell count is checked at the end, as in the main run.
 static float& simVital(uint64_t e, int i) { return g_vital[{e, i}]; }
 static float& simVitalMax(uint64_t e, int i) { return g_vitalMax[{e, i}]; }
+static void testHealBodyguards() {
+    tap(VK_BACK); frames(3);
+    tap(VK_BACK); frames(3);
+    const size_t notes = g_notes.size();
+    CHECK(open("Spawner") && open("Bodyguards") && open("Heal Bodyguards") &&
+          notedSince("No living bodyguards", notes), "Heal Bodyguards handles an empty squad");
+    const uint64_t first = g_nextId;
+    bodyguards::spawnSquad(5);
+    frames(180);
+    std::vector<uint64_t> guards;
+    for (const auto& [id, e] : W) if (id >= first && e.kind == 0 && !e.deleted) guards.push_back(id);
+    CHECK(guards.size() == 5, "hired five guards for healing");
+    if (guards.size() != 5) return;
+    const auto bystander = newEnt(0, PLAYER_KEY, 101, 200, 30, 0);
+    g_hp[PLAYER] = g_hp[bystander] = 120;
+    g_simMaxHp[guards[0]] = 400;
+    g_simMaxHp[guards[1]] = 800;
+    g_hp[guards[0]] = 125; g_hp[guards[1]] = 300;
+    g_hp[guards[2]] = 200; g_hp[guards[3]] = 0; g_hp[guards[4]] = 8;
+    const int writes = countCalls("SET_ENTITY_HEALTH"), caps = countCalls("SET_ENTITY_MAX_HEALTH");
+    CHECK(open("Heal Bodyguards") && g_hp[guards[0]] == 400 && g_hp[guards[1]] == 800,
+          "heals each injured guard to their own maximum");
+    CHECK(countCalls("SET_ENTITY_HEALTH") == writes + 2 && countCalls("SET_ENTITY_MAX_HEALTH") == caps &&
+          g_hp[guards[2]] == 200 && g_hp[guards[3]] == 0 && g_hp[guards[4]] == 8 &&
+          g_hp[PLAYER] == 120 && g_hp[bystander] == 120, "skips full, dead and down guards, player and bystanders");
+    CHECK(open("Your Guards") && open("Heal Bodyguards") && countCalls("SET_ENTITY_HEALTH") == writes + 2,
+          "Your Guards also offers healing and a full squad takes no writes");
+    g_hp[guards[0]] = 150; frames(30);
+    CHECK(g_hp[guards[0]] == 150 && open("Heal Bodyguards") && g_hp[guards[0]] == 400,
+          "healing is a one-shot command, including from Your Guards");
+}
+
 static int healthRun() {
     g_healthModel = true;
+    for (const char* model : {"s_m_x_aa_privatesecurityhighend_00", "s_m_x_aa_privatesecurityhigh_00"})
+        g_pedOk.insert(mkey(model));
     Ent pl; pl.model = PLAYER_KEY; pl.x = 100; pl.y = 200; pl.z = 30; pl.h = 0.5f; W[PLAYER] = pl;
     g_pedOk.insert(PLAYER_KEY);
     printf("== 0.11.0 Fast Health Regeneration and Armour Vest\n");
@@ -1893,6 +1928,7 @@ static int healthRun() {
     frames(60 * 17);
     CHECK(notedSince("No armour: the vest didn't give any within 15 s", n0), "says so after 15 s");
     { int logged = 0; for (auto& l : g_logs) logged += l.find("armour: no armour after the vest, vitals") != std::string::npos; CHECK(logged == 1, "and logs the vitals"); }
+    testHealBodyguards();
     printf("== native argument counts vs NativeDB\n");
     CHECK(g_argMismatch.empty(), "every native call pushed the cell count the NativeDB lists");
     for (auto& [name, pe] : g_argMismatch) printf("    %s: pushed %d, expected %d\n", name.c_str(), pe.first, pe.second);
