@@ -120,7 +120,7 @@ bool streetEntity(const Entity& e);           // the street's own (population ty
 bool createVehicle(uint64_t key, Vector3 pos, float heading, Vehicle* out);  // worker fiber only (waits)
 bool createPed(uint64_t key, Vector3 pos, float heading, Ped* out);          // worker fiber only (waits)
 bool createHelperPed(uint64_t key, Vector3 pos, float heading, Ped* out);    // the same, addons not told (a ped Kerosene uses and deletes)
-bool createObject(uint64_t key, Vector3 pos, Object* out);                    // worker fiber only (waits); 0.12.0, Spawn by Hash
+bool createObject(uint64_t key, Vector3 pos, Object* out, bool dynamic = false);  // worker fiber only (waits); 0.12.0, Spawn by Hash; dynamic: 0.14.1, vspawn::object
 bool groundZ(Vector3 at, float* z);
 // What the last aimedPed() probe saw. `how` is the winner: 0 none, 1 free-aim, 2 lock-on, 3 cone.
 struct AimInfo {
@@ -426,6 +426,7 @@ namespace vehicles {
 int buildSpawner();
 int buildOptions();
 void tick(double now);
+void reset();  // Turn Everything Off, Reset Kerosene, Unload Kerosene (0.14.1): Indestructible, Auto Repair, Engine Power and Top Speed Boost off, the car given back
 std::string placementProbe(const std::string& model);  // lab vplace: model dimensions, the nearest road node, the spot a spawn would take
 // Spawns a model as the Spawner does (its rules: Despawn Previous, Spawn Inside, No Trackers...), its version (setup:
 // vehicles.txt's 4th column) on, then `then` on the new vehicle, on the worker fiber (Saved Vehicles, 0.11.1).
@@ -563,6 +564,7 @@ void off();                       // leave Spooner Mode now
 void recoverAfterReload();
 void shutdown();                  // DllMain detach: the game window's messages stop coming to us (no natives)
 bool browserShown();              // 0.12.0: the object browser is open (Spooner Mode on, the menu closed)
+bool hudHidden();                 // 0.14.1: Hide HUD is on (nothing Spooner Mode draws)
 }  // namespace spooner
 // Noclip: fly you (or the vehicle you're in) through everything; really moves you (noclip.cpp).
 namespace noclip {
@@ -1090,7 +1092,8 @@ size_t testObjects();
 namespace vspawn {
 bool vehicle(uint64_t key, Vector3 pos, float heading, Vehicle* out, std::string* why);
 bool ped(uint64_t key, Vector3 pos, float heading, Ped* out, std::string* why);
-bool object(uint64_t key, Vector3 pos, Object* out, std::string* why);  // 0.12.0: a prop (Spawn by Hash)
+// dynamic (0.14.1): the create's cell 6, GTA V's CREATE_OBJECT "dynamic": off, the game makes a fixed prop with no physics
+bool object(uint64_t key, Vector3 pos, Object* out, std::string* why, bool dynamic = false);  // 0.12.0: a prop (Spawn by Hash)
 bool giveItem(const Ped& p, uint32_t item, int count, std::string* why);
 bool giveItemRaw(const Ped& p, uint32_t item, uint64_t c3, uint64_t c4, uint64_t c5, std::string* why);              // waits: worker fiber only
 bool giveItemRawTo(const Ped& p, const uint64_t parent[2], uint32_t item, uint64_t c3, uint64_t c4, uint64_t c5, std::string* why);  // the same, the block's GUID set

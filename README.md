@@ -1,4 +1,4 @@
-# Kerosene v0.14.0-alpha
+# Kerosene v0.14.1-alpha
 
 > **Windows Setup preview on this fork** · [Get the installer](https://github.com/mokkamokacaffe/Kerosene/releases/tag/setup-v0.1.0) · [Try the interactive HTML](https://github.com/mokkamokacaffe/Kerosene/releases/download/setup-v0.1.0/Kerosene-Setup.html) · [Setup and addon guide](setup/README.md)
 
@@ -32,6 +32,35 @@ Which download: Kerosene runs on GTA VI 1.0.2.1, the Xbox Series build. Find you
 | **larp** (CNF) and its forks: GIMZZY's build, **larp-amd**, **larp-more-better**, **Nerr**, **MiniXS**, LarpCity, **bandaid**; also **Vodka**, **vodka-rdna** and **SHADDER** | `Kerosene-<version>-larp.zip` from [kerosene.gg/download](https://kerosene.gg/download/) |
 
 Not sure? Download either one and run `install.bat`: it finds your game and tells you if it's the wrong zip.
+
+## New in 0.14.1
+
+- **Wardrobe Anywhere** (Wardrobe, EXP, [#206](https://github.com/ACDevkit/Kerosene/pull/206) by
+  [Solilord](https://github.com/Solilord)): the game's own wardrobe, outfits and trunk storage included, wherever you
+  are.
+- **Freeze Time In Menu** (World > Time & Weather, [#336](https://github.com/ACDevkit/Kerosene/pull/336) by
+  [Holacarlely](https://github.com/Holacarlely)): the game slows almost to a stop while the menu is open.
+- **Italian** (Settings > Language, [#204](https://github.com/ACDevkit/Kerosene/pull/204) by
+  [MarcoDo](https://github.com/MarcoDo)), and 96 more texts in Chinese
+  ([#337](https://github.com/ACDevkit/Kerosene/pull/337) by [Holacarlely](https://github.com/Holacarlely)).
+- **Auto Repair no longer makes the car twitch** ([#256](https://github.com/ACDevkit/Kerosene/pull/256) by
+  [Maksim1235678901](https://github.com/Maksim1235678901)).
+- **Indestructible keeps bumpers on and really turns off** ([#318](https://github.com/ACDevkit/Kerosene/pull/318) by
+  [Daniel210191](https://github.com/Daniel210191)), and **Engine Power's Stock is stock again**
+  ([#320](https://github.com/ACDevkit/Kerosene/pull/320)).
+- **Traffic Density None keeps your ScooterBros delivery, and traffic comes back afterwards**
+  ([#292](https://github.com/ACDevkit/Kerosene/pull/292), [#321](https://github.com/ACDevkit/Kerosene/pull/321) by
+  [Daniel210191](https://github.com/Daniel210191)).
+- **Spooner works on Vodka, drops what you let go of, and shows its keys in a short guide**
+  ([#293](https://github.com/ACDevkit/Kerosene/pull/293), [#294](https://github.com/ACDevkit/Kerosene/pull/294) by
+  [Maksim1235678901](https://github.com/Maksim1235678901)); H hides it all for a clean view.
+- **Typing can't lock your controls, weapons give on Lucia again, and saved outfits keep their Extra Pieces** after a
+  restart.
+- **Notifications fit ultrawide screens** ([#334](https://github.com/ACDevkit/Kerosene/pull/334) by
+  [Paladin173](https://github.com/Paladin173)), and **bookmarks ask before each delete**
+  ([#205](https://github.com/ACDevkit/Kerosene/pull/205) by [Maksim1235678901](https://github.com/Maksim1235678901)); themes
+  can colour the selected row's arrow ([#228](https://github.com/ACDevkit/Kerosene/pull/228) by
+  [artinMirzay](https://github.com/artinMirzay)).
 
 ## New in 0.14.0
 

@@ -36,7 +36,8 @@ marked **N/A**, and say what to use instead.
   progress (cash, training levels, story) is never reset.
 - NPC gear in Extra Pieces (0.12.0, EXP): the pieces come from the NPCs' kits and are made for their bodies. One marked
   "big body" is cut for a larger model and may not show, or show oddly, on Jason or Lucia; the game decides. A piece
-  that still shows nothing after its other keys are tried says so ("nothing changed on screen"). Most NPC pieces need
+  that still shows nothing after its other keys are tried says so ("nothing changed on screen"). Some show nothing on
+  Jason or Lucia whatever is done, their kits loaded (Swimming Underwear 2 style 4 on Jason, 0.14.1). Most NPC pieces need
   the kit of a ped model that wears them: the first one from a kit takes a few seconds while the game reads that kit, and
   Kerosene keeps the last 24 kits registered; a piece whose kit doesn't come in within about 8 s says so. An animal costume's
   head is a separate mask ("Animal Costume N Head", in Costumes): the four suits the game's outfits give a head put it
@@ -588,6 +589,9 @@ marked **N/A**, and say what to use instead.
   counts as combat too, but not every fight shows. They need Visuals > Ped ESP on (with its Gangs category for gang
   members), and see only what it sees (64 peds, its filters). All Gang starts fights with peaceful gang members and can
   raise your wanted level.
+- An APC's turret added by Next / Previous Preset doesn't respond ([#263](https://github.com/ACDevkit/Kerosene/issues/263),
+  still open): the look changes, but a turret a preset adds to an existing APC stays still.
+  Auto Repair no longer turns a turret back to the front (0.14.1, #256).
 - No Trackers (0.9.2, checked in game): a tracker is a part from the car's factory preset. Kerosene takes it off with
   the game's own remove-part native. If a build ignores that call from a plugin, a plain spawn is put on a tracker-free preset (its paint and trim can differ from what the game picked), but a police
   version keeps its police preset and so its tracker (you're told), and so do the 16 models whose every preset has one

@@ -27,11 +27,22 @@ each one is in.
   #114: Heat during a chase; #133: the game's part lists behind the Mod Shop; #121: Ctrl+V pastes; #174: the Sandbox; #138: Super Jump's Explosive Landing; #120: Remove All Ammo through the ammo records; #242: No Spread and No Recoil, their translations and the recoil research;
   #236: the purchase transaction filling the pockets slot, the proof the Item Spawner needed; #200 and #202: a menu
   search and text boxes that keep deleting while Backspace is held, the same ideas as Search All's and the text boxes'),
+  [Maksim1235678901](https://github.com/Maksim1235678901) (#256, Auto Repair on the game's 0-to-1 vehicle health: no more repairs of a
+  healthy car twice a second; #293, Spooner's left-click drag with Vodka's cursor; #294, Spooner physics waking
+  after a drag or unfreeze; #205, bookmarks' delete confirmation and names starting with #),
+  [Paladin173](https://github.com/Paladin173) (#334, notifications sized correctly on ultrawide screens),
+  [Holacarlely](https://github.com/Holacarlely) (#336, Freeze Time In Menu, and the Wear Their Clothes texts in English and Chinese;
+  #337, 96 missing texts in English and Chinese), [MarcoDo](https://github.com/MarcoDo) (#204, Italian),
+  [Solilord](https://github.com/Solilord) (#206, Wardrobe Anywhere: the game's own wardrobe through the story script's controller;
+  made to work away from safehouses after D-E-N-U's report),
   [Daniel210191](https://github.com/Daniel210191) (#134, Training Levels; #296, Sprint Indoors: the game's own outdoor
   movement and speed in rooms and walk-only areas; #211, Drivetrain & Sound: the manual gearbox and
   clutch, the quicker automatic, launch control, traction and stability control, exhaust pops, burble, flames and turbo
-  spool from the car's own sounds, the tachometer with its gauges and performance timers, and its 22 tests),
-  [artinMirzay](https://github.com/artinMirzay) (#290, No Restricted Areas: weapons, shooting and fighting anyone,
+  spool from the car's own sounds, the tachometer with its gauges and performance timers, and its 22 tests; #318,
+  Indestructible keeping bumpers and other parts attached; #320, Engine Power on the game's scale and boosts taken off
+  the car you leave; #292, Traffic Density None keeping ScooterBros deliveries;
+  #321, traffic coming back after Traffic Density None),
+  [artinMirzay](https://github.com/artinMirzay) (#228, the selected_arrow theme colour; #290, No Restricted Areas: weapons, shooting and fighting anyone,
   throwing and car theft where the game won't let you, each on its own switch, and muting the peds it lets you hurt),
   [atatotata](https://github.com/atatotata) (#90, Bodyguards: following after a fight, the aimed orders with aim assist,
   Ped ESP auto-attack, pursuit, Formation Spacing, When You Go Inside, Climb & Vault and the weapon loadouts),
@@ -51,7 +62,7 @@ each one is in.
   and the nail job that kept Restore from finishing), [GoodSmarts](https://github.com/GoodSmarts) (#124, no guard after a
   look of your own model), [Syarx](https://github.com/Syarx) (#66, fewer system calls per wardrobe read and Wardrobe > Body
   Layers; #100, the muscle and weight attributes and their setter behind Training Levels; #85, Clear Wanted Level ending
-  the chase and the heat),
+  the chase and the heat; #289, why a saved outfit's Extra Pieces failed after a restart: the request before the kit),
   [DeVerino-DVR](https://github.com/DeVerino-DVR) (#47: why the menu blacked out the game, and the fix),
   [akarakalp](https://github.com/akarakalp) (#94, #92, #51, #111, #112: Auto Drive, hotkeys, Turkish, Density None,
   deleting a vehicle), [urattems](https://github.com/urattems)
@@ -69,7 +80,14 @@ each one is in.
   [EgoHeroic](https://github.com/EgoHeroic) (#168, strength, stamina and focus levels),
   [To0wnn](https://github.com/To0wnn) (#38, Gamescope: UseTakeFocus and the overlay's last picture),
   [justAnameIG](https://github.com/justAnameIG) (#207, Everyone Ignores You) and [TimxSan](https://github.com/TimxSan)
-  (#186, Auto Repair in a parked car),
+  (#186, Auto Repair in a parked car), [RichieWeed420](https://github.com/RichieWeed420) (#245), [ruoyuhan93-wq](https://github.com/ruoyuhan93-wq) and
+  [weishen1121](https://github.com/weishen1121) (#266): Auto Repair making everyone in the car twitch (and Turn Everything
+  Off leaving it on), [manyuedefuyun](https://github.com/manyuedefuyun) (#275, a car still indestructible after it was switched off),
+  [GuitarFreak027](https://github.com/GuitarFreak027) (#272, Force Field leaving the car you just got out of alone),
+  [Paradox101](https://github.com/Paradox101) (#338, ghost records in Lucia's weapon locker, and removing them by GUID),
+  [XIYBHK](https://github.com/XIYBHK) (#332, keyboard and pad kept from the game after typing: the simulator test and a diagnostic build
+  that found it),
+  [Kaidan-29](https://github.com/Kaidan-29) (#317, saved outfits' Extra Pieces after a restart, with logs),
   [CashKhonshu](https://github.com/CashKhonshu) and [ai-joe-git](https://github.com/ai-joe-git) (#22, the menu on
   Wayland), [progsunc](https://github.com/progsunc) (#87, niri),
   [Randomx6hype](https://github.com/Randomx6hype) (#126, the Sandbox's toys and Explosive Landing),
@@ -97,7 +115,8 @@ each one is in.
   read as held) and [moyun157](https://github.com/moyun157) (#260, with [xrnrvn](https://github.com/xrnrvn)): stuck keys,
   [PizzaTimeLOL](https://github.com/PizzaTimeLOL) (#219) and [xFireFox27](https://github.com/xFireFox27) (#238): changing a
   look from Wear Their Look, [P1nkz](https://github.com/P1nkz) (#3, the menu scrolling by itself).
-- Research (no code taken unless noted): [Modmee Character Editor](https://github.com/Modmee/modmee-character-editor)
+- Research (no code taken unless noted): [DarthPotato](https://github.com/DarthPotato) (#340: the story's temperament event
+  weights, the 32-photo limit and street names; research/temperament, research/photos, research/streets); [Modmee Character Editor](https://github.com/Modmee/modmee-character-editor)
   (GPL-3.0-or-later, used with permission; KLVS and Z-ROX's research) for Body Shape; SixNG by holdmysocks (body-control
   names); the [Protagonist Swap Mod](https://github.com/Sweet-Victory/protagonist-swap-mod) by Sweet-Victory;
   VISE by

@@ -12,6 +12,7 @@
 // page (Search All), and kept from everything else while open (the game window's key messages too); rows named by where
 // they are (RowRef, each page's chain of links) for Favorites and Search All; / and = as the menu's keys.
 #include "kerosene.h"
+#include "toast_layout.h"
 #include <atomic>
 #include <cctype>
 #include <cstring>
@@ -67,6 +68,7 @@ const Accent kAccents[] = {
     X(On, 0x3CF5BEFF, "toggle_on") X(Off, 0x857C99FF, "toggle_off") X(TrackOff, 0x2C2639FF, "toggle_track") \
     X(Exp, 0xFFB547FF, "badge_exp") X(NA, 0x7A7290FF, "badge_na") X(Border, 0x00000000, "border_color") \
     X(New, 0x00000000, "badge_new") /* 0: the theme's accent */ \
+    X(SelectedArrow, 0x00000000, "selected_arrow") /* 0: arrow_text, else the accent */ \
     X(Sel, 0x00000000, "selection_color") X(Glow, 0x00000000, "glow_color")
 #define KEROSENE_THEME_SIZES(X) \
     X(BannerH, 0.088f, "banner_height") X(TitleH, 0.036f, "title_height") X(CrumbH, 0.024f, "breadcrumb_height") \
@@ -2868,8 +2870,40 @@ struct TextEntry {
 } g_text;
 // Keys held when a text box closed: kept from the game (and the key messages from the game window) until let go, so the
 // Enter or Esc that closed it, or a held Backspace, doesn't reach it (Esc is the game's pause menu).
+// 0.14.1 (issue #332 by XIYBHK): while any of them read as held, the whole keyboard and the pad's d-pad, A and B were kept
+// from the game, with no way out: one key whose release was never seen (Vodka, typing through an IME) left the game
+// without keyboard and pad until a restart. Now only keyboard keys are kept (pad buttons have g_btnSwallow; mouse buttons
+// and the IME's VK_PROCESSKEY / VK_PACKET never move the menu), a key the stuck-key rules gave up on (g_keyStale) no
+// longer counts, and after kTypedLingerMost whatever still reads as held is handed to those rules (the menu leaves it
+// alone until it's let go, and names it after kStaleSay), so the game gets its input back.
+constexpr double kTypedLingerMost = 2.0;
 bool g_typedHeld[256];
 bool g_typedLinger = false;
+double g_typedSince = 0;  // when the text box closed
+bool typedKeeps(int vk) {
+    return vk > VK_XBUTTON2 && vk < 256 && !isPadKey(vk) && vk != VK_PROCESSKEY && vk != VK_PACKET && !g_keyStale[vk];
+}
+// Every frame while lingering, the text box closed: false once nothing kept is held (or kTypedLingerMost is up).
+bool typedLingerTick(double now) {
+    bool any = false;
+    for (int k = 0; k < 256; ++k) {
+        if (g_typedHeld[k] && (!g_down[k] || g_keyStale[k])) g_typedHeld[k] = false;
+        any = any || g_typedHeld[k];
+    }
+    if (!any || now - g_typedSince < kTypedLingerMost) return any;
+    std::string held;
+    for (int k = 0; k < 256; ++k) {
+        if (!g_typedHeld[k]) continue;
+        g_typedHeld[k] = false;
+        markStale(k, now, false);
+        std::string name = keyName(k);
+        if (name.empty()) name = stuckKeyName(k);
+        held += util::fmt("%s%s (0x%02X)", held.empty() ? "" : ", ", name.c_str(), k);
+    }
+    util::log("text input: %s still read as held %.0f s after the text box closed: the game gets the keyboard and pad "
+              "back, the menu leaves the key alone until it's let go (#332)", held.c_str(), kTypedLingerMost);
+    return false;
+}
 
 using KeyTextFn = int (*)(DWORD, char*, int);
 KeyTextFn keyTextFn() {  // ViceHook's keyToText (newer than 0.9.1; Kerosene's ViceHook has it), else null
@@ -3022,9 +3056,10 @@ void endTyping() {
     g_text.active = false;
     g_text.live = false;
     g_text.repVk = 0;
-    for (int k = 0; k < 256; ++k) g_typedHeld[k] = g_down[k];
+    for (int k = 0; k < 256; ++k) g_typedHeld[k] = g_down[k] && typedKeeps(k);
     for (int b = 0; b < B_COUNT; ++b) g_btnSwallow[b] = g_btn[b].down;
     g_typedLinger = true;
+    g_typedSince = util::now();
 }
 
 // The keys that repeat while held: not Enter or Esc, the modifiers, pad buttons, or the Ctrl shortcuts but Backspace /
@@ -4243,9 +4278,11 @@ void drawToasts(double dt) {
     const Style& ns = S(PNotify);  // 0.13.5: notify_* (box, text, font, width in pixels, its bar's side: indicator_side)
     if (!ns.visible) return;
     TextScope tscope(ns);
-    const float size = ns.textSize, lineH = size * 1.42f, padY = ns.padY >= 0.f ? ns.padY : size * 0.55f, padX = ns.padX >= 0.f ? ns.padX : th::PadX;
+    const float size = ns.textSize, lineH = size * 1.42f, padY = ns.padY >= 0.f ? ns.padY : size * 0.55f;
+    const float padX = ns.padX >= 0.f ? ns.padX : defaultToastPadding(th::PadX, winAspect());
     const float mw = menuWidth();
-    const float w = ns.width >= 0.f ? PX(px1080(ns.width)) : std::max(0.20f, std::min(0.34f, mw * 1.2f));
+    const float w = ns.width >= 0.f ? PX(px1080(ns.width)) :
+        defaultToastWidth(mw, winAspect(), S(PMenu).width > 1.f);
     const float mx = menuX();
     float x = mx;
     const float bottom = 0.955f;
@@ -4964,7 +5001,8 @@ float drawValue(const Item& it, float right, float rowY, float cy, bool sel) {
         break;
     }
     case Type::Link: {
-        arrow(">", right, cy, arrowColour(sel, acc), 2);
+        // selected_arrow: the > of the selected link row (left out: arrow_text, else the accent)
+        arrow(">", right, cy, sel && th::SelectedArrow ? th::SelectedArrow : arrowColour(sel, acc), 2);
         end = right - PX(18);
         if (it.swatch) end = drawSwatch(it.swatch(), end, cy);
         std::string v = it.value ? it.value() : std::string();
@@ -6290,6 +6328,8 @@ std::string themeValue(const std::string& key) {
     if (k == "selection_image_opacity") return numOf(S(PSelect).imageOpacity);
     if (k == "selection_color") return th::Sel ? hexOf(th::Sel) : "accent";
     if (k == "badge_new") return th::New ? hexOf(th::New) : "accent";
+    // 0.14.1 (#228): left out it follows arrow_text, so an empty value, never "accent" (the Studio would write that back)
+    if (k == "selected_arrow") return th::SelectedArrow ? hexOf(th::SelectedArrow) : "";
     if (k == "border_width") return numOf(th::BorderPx);
     if (k == "glow_size") return numOf(th::GlowPx);
     if (k == "padding") return numOf(th::PadX);
@@ -6426,16 +6466,9 @@ void tick(double now, float dt) {
         // Every key while a hotkey is being set, and (0.11.0) while the Esc that cleared one is held and half a second
         // after: Esc is the game's pause menu. 0.13.0: and while a key held when a text box closed is still held.
         if (g_swallowUp == VK_ESCAPE && g_down[VK_ESCAPE]) g_keepAllUntil = std::max(g_keepAllUntil, now + 0.25);
-        if (g_typedLinger) {
-            bool any = false;
-            for (int k = 0; k < 256; ++k) {
-                if (g_typedHeld[k] && !g_down[k]) g_typedHeld[k] = false;
-                any = any || g_typedHeld[k];
-            }
-            if (!any) {
-                g_typedLinger = false;
-                g_keepAllUntil = std::max(g_keepAllUntil, now + 0.15);
-            }
+        if (g_typedLinger && !typedLingerTick(now)) {
+            g_typedLinger = false;
+            g_keepAllUntil = std::max(g_keepAllUntil, now + 0.15);
         }
         const bool keepAll = g_capturing || now < g_keepAllUntil || g_typedLinger;
         if (g_open || keepAll || (g_blockLinger && anyMenuKeyHeld())) {
