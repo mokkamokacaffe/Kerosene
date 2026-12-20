@@ -5306,6 +5306,48 @@ static void fillHarness(WsHarness& h) {
     };
 }
 
+// #194. Use the real Wardrobe row and a simulated live look, including clothes restored by the game.
+static int shoelessRun() {
+    W[PLAYER].model = PLAYER_KEY;
+    g_pedOk.insert(PLAYER_KEY);
+    DllMain((HMODULE)0x5000, DLL_PROCESS_ATTACH, nullptr);
+    frames(60);
+    tap(VK_F7); frames(8);
+    CHECK(open("Player") && open("Wardrobe"), "opened Player > Wardrobe");
+    auto flip = [](const char* row) {
+        if (!selectRow(row, 60)) return false;
+        tap(VK_RETURN); frames(30);
+        return true;
+    };
+    auto on = [] { return ui::testRowToggle(ui::currentMenu(), "Always Shoeless") == 1; };
+    CHECK(flip("Always Shoeless") && !on(), "unavailable clothing code leaves Always Shoeless off");
+    metaped::simOn = true;
+    const std::vector<uint32_t> rest = {joaat("heads"), joaat("basetops"), joaat("basebottoms"), joaat("pants"),
+                                        joaat("shirts"), joaat("gloves"), joaat("hats")};
+    auto& look = metaped::simLook;
+    look = rest;
+    for (const char* cat : {"shoes", "boots", "socks", "altshoes", "altboots", "altsocks", "proxyshoes", "proxyboots", "proxysocks"})
+        look.push_back(joaat(cat));
+    CHECK(flip("Always Shoeless") && on() && look == rest && metaped::simRemoves == 1,
+          "only footwear removed, including alt and proxy categories");
+    frames(120);
+    CHECK(metaped::simRemoves == 1 && !metaped::simRebuilds, "no repeated writes or dressing while barefoot");
+    look.push_back(joaat("boots"));
+    g_simPlayerDead = true;
+    frames(60);
+    CHECK(metaped::simRemoves == 1, "no removal during death");
+    g_simPlayerDead = false;
+    frames(60);
+    CHECK(look == rest && metaped::simRemoves == 2, "footwear removed when the character returns");
+    CHECK(flip("Always Shoeless") && !on(), "can switch off independently");
+    look.push_back(joaat("socks"));
+    frames(60);
+    CHECK(look.back() == joaat("socks") && metaped::simRemoves == 2, "off allows footwear again");
+    CHECK(flip("Always Shoeless") && on() && flip("Put Clothes Back") && !on(), "Put Clothes Back cancels the toggle");
+    printf("\n%d passed, %d failed\n", g_pass, g_fail);
+    return g_fail ? 1 : 0;
+}
+
 #include "trailers.inc"
 #include "railspawn.inc"
 #include "vseats.inc"
@@ -5326,6 +5368,7 @@ int main() {
     if (getenv("KEROSENE_SIM_FINISH")) return finishTest::run();
     if (getenv("KEROSENE_SIM_RAILSPAWN")) return railSpawnTest::run();
     if (getenv("KEROSENE_SIM_RAILWAY")) return railTest::run();
+    if (getenv("KEROSENE_SIM_SHOELESS")) return shoelessRun();
     if (const char* phase = getenv("KEROSENE_SIM_TRAINING")) {
         Ent player;
         player.model = PLAYER_KEY;

@@ -17,6 +17,14 @@ g++ -std=c++17 -O2 -Wall -Wextra -Werror ../toast_layout_test.cpp -o "$toast_tes
 )
 rm -rf run && mkdir -p run/mods/Kerosene && cp -r ../../data/* run/mods/Kerosene/
 KEROSENE_SIM_ROOT="$PWD/run/" ./sim
+# Always Shoeless (#194), with a clean wardrobe and menu settings.
+(
+shoeless_run=$(mktemp -d)
+trap 'rm -rf -- "$shoeless_run"' 0
+mkdir -p "$shoeless_run/mods/Kerosene"
+cp -r ../../data/. "$shoeless_run/mods/Kerosene/"
+KEROSENE_SIM_ROOT="$shoeless_run/" KEROSENE_SIM_SHOELESS=1 ./sim
+)
 # Two sessions in a fresh trainer folder, including saved per-character lock targets.
 (
 training_run=$(mktemp -d)
