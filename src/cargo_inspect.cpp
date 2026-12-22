@@ -157,16 +157,18 @@ bool scanning(unsigned id, const Target& t) {
 
 // Spooner can pick props that have no entry in the first script object snapshot.
 // Probe the bed in trailer coordinates. A hit only supplies a candidate handle.
-Object probe(const Vehicle& v, Vector3 from, Vector3 to, int& completed) {
+Object probe(const Vehicle& v, Vector3 from, Vector3 to, int& completed, bool& surface) {
     from = ENTITY::GET_OFFSET_FROM_ENTITY_IN_WORLD_COORDS(v, from);
     to = ENTITY::GET_OFFSET_FROM_ENTITY_IN_WORLD_COORDS(v, to);
     if (!finitePoint(from) || !finitePoint(to)) return {};
-    const int handle = SHAPETEST::START_EXPENSIVE_SYNCHRONOUS_SHAPE_TEST_LOS_PROBE(from, to, -1, v, 7);
+    // As in Spooner, ignore the player. Ignoring the carrier can also hide its load.
+    const int handle = SHAPETEST::START_EXPENSIVE_SYNCHRONOUS_SHAPE_TEST_LOS_PROBE(from, to, -1, game::me(), 7);
     if (!handle) return {};
     alignas(16) uint64_t hit[2]{}, end[2]{}, normal[2]{}, entity[2]{};
     if (vh::invoke<uint32_t>(0xAEF704E212175383ull, handle, hit, end, normal, entity, FALSE) != 2) return {};
     ++completed;
     if (!(hit[0] & 255)) return {};
+    surface = true;
     return Object{entity[0], entity[1]};
 }
 
@@ -207,16 +209,38 @@ void scan(const Target& t, Report& out) {
     const int first = snapshot();
     const size_t before = candidates.size();
     int completed = 0;
+    constexpr int rows = 10, raysPerRow = 5;
     if (game::nativeOk(0x4F1ED7B7E7660CD7ull) && game::nativeOk(0x5CE1AA79C886F927ull) &&
         game::nativeOk(0xAEF704E212175383ull)) {
-        for (int row = 0; row < 10; ++row) {
+        for (int row = 0; row < rows; ++row) {
             WAIT(0);
             if (!scanning(out.id, t)) return;
-            const float y = lo.y + (row + .5f) * (hi.y - lo.y) / 10.f;
+            const float y = lo.y + (row + .5f) * (hi.y - lo.y) / rows;
+            auto ray = [&](const char* direction, Vector3 from, Vector3 to) {
+                bool surface = false;
+                const int prior = completed;
+                const Entity e = probe(t.trailer, from, to, completed, surface);
+                const bool validHit = e.valid() && game::exists(e);
+                const char* result = completed == prior ? "incomplete" : !surface ? "miss" :
+                    !validHit ? "surface" : e == Entity(t.trailer) ? "trailer" :
+                    ENTITY::IS_ENTITY_AN_OBJECT(e) ? "object" : "other";
+                const auto size = candidates.size();
+                collect(e);
+                util::log("TRAILER CARGO #%u ray=%s row=%d result=%s model=%016llX new=%d",
+                          out.id, direction, row + 1, result,
+                          (unsigned long long)(validHit ? game::modelOf(e) : 0), int(size != candidates.size()));
+            };
             for (float lane : {.25f, .5f, .75f}) {
                 const float x = lo.x + (hi.x - lo.x) * lane;
-                collect(probe(t.trailer, game::vec(x, y, hi.z + 3.5f), game::vec(x, y, lo.z), completed));
+                ray(lane < .5f ? "top-left" : lane > .5f ? "top-right" : "top",
+                    game::vec(x, y, hi.z + 3.5f), game::vec(x, y, lo.z));
             }
+            WAIT(0);
+            if (!scanning(out.id, t)) return;
+            // Short inward rays from either side reach loads hidden behind a top surface.
+            const float z = hi.z + (row % 2 ? .32f : .7f);
+            for (float edge : {lo.x - .8f, hi.x + .8f})
+                ray(edge < lo.x ? "left" : "right", game::vec(edge, y, z), game::vec(0.f, y, hi.z + .1f));
         }
     }
     WAIT(0);
@@ -231,7 +255,7 @@ void scan(const Target& t, Report& out) {
         return;
     }
     if (out.total < 0) out.total = 0; // probe-only results are always partial
-    out.partial |= !out.parents || !measured || completed != 30;
+    out.partial |= !out.parents || !measured || completed != rows * raysPerRow;
     for (size_t i = 0; i < candidates.size(); ++i) {
         if (i && i % 96 == 0) {
             WAIT(0);
@@ -312,6 +336,7 @@ void buildReport(ui::Menu& m) {
 }
 
 std::string friendly(const Observation& item) {
+    if (item.model == 0xD9C76F524F223BE7ull) return i18n::tr("Wrapped Bundle");
     if (item.model == 0xBCAD93BF2C8F80F4ull) return i18n::tr("Cylindrical Roll");
     if (item.name == "prop_am_pallet_bag_02a") return i18n::tr("Pallet Bags");
     if (item.name == "prop_am_haybale_stack_01a") return i18n::tr("Hay Bale Stack");

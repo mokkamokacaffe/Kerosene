@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <iterator>
 #include <map>
+#include <random>
 #include <set>
 
 namespace trailers {
@@ -792,7 +793,8 @@ bool visualBed() {
     const auto* model = models::find(models::VEHICLES, game::modelOf(target.trailer));
     if (!model) return false;
     const auto& name = model->name;
-    return name == "baletrailer" || name == "graintrailer" || name == "trailertip" || name == "trailergooseneck";
+    return name == "trailers" || name == "trailersmall" || name == "baletrailer" ||
+           name == "graintrailer" || name == "trailertip" || name == "trailergooseneck";
 }
 
 bool removeProp(Prop prop) {
@@ -832,11 +834,28 @@ void unloadNow() {
     }
 }
 
-void applyLoad(unsigned id) {
+void applyLoad(unsigned id, bool randomize = false) {
     if (!live(id) || !visualBed()) return;
+    Layout l = layout;
+    if (randomize) {
+        if (!parked(target.cab) || !parked(target.trailer)) return util::notify("Stop the tow vehicle and trailer first");
+        static std::mt19937 rng{static_cast<unsigned>(GetTickCount())};
+        const int previous = props.empty() ? layout.type : applied.type;
+        l = Layout{};
+        l.type = (previous + std::uniform_int_distribution<int>(1, int(std::size(loads)) - 1)(rng)) % int(std::size(loads));
+        Vector3 lo{}, hi{};
+        l.spacing = 2.f;
+        const auto model = game::modelOf(target.trailer);
+        if (model == util::modelKey("trailers")) l.height = .4f;
+        if (model == util::modelKey("trailersmall")) l.height = .3f;
+        else if (vehicles::bodyBounds(target.trailer, lo, hi)) {
+            l.forward = std::clamp((lo.y + hi.y) * .5f, -6.f, 6.f);
+            const int limit = std::clamp(int((hi.y - lo.y) / l.spacing), 1, 4);
+            l.count = std::uniform_int_distribution<int>(1, limit)(rng);
+        }
+    }
     retryCleanup();
     if (!cleanup.empty()) return util::notify("Previous cargo still present. Try Empty Bed again.");
-    const Layout l = layout;
     const uint64_t key = util::modelKey(loads[l.type].model);
     if (!game::modelValid(key)) return util::notify("Cargo model unavailable");
     const unsigned token = request + 1;
@@ -873,6 +892,11 @@ void applyLoad(unsigned id) {
         }
         props.swap(pending);
         applied = l;
+        if (randomize) {
+            layout = l;
+            util::log("TRAILER CARGO RANDOM model=%s count=%d height=%.2f forward=%.2f",
+                      loads[l.type].model, l.count, l.height, l.forward);
+        }
     })) {
         request = token;
         removeAll(pending);
@@ -897,6 +921,8 @@ void buildCargo(ui::Menu& m) {
     if (contains(Catalog{}.slots, kCargo))
         m.link("Cargo Parts", parts, "Change or empty the game's Cargo slot.", [] { slot = kCargo; });
     if (supportsLoad()) {
+        m.action("Randomize Cargo Load", "Park first. Replace only Kerosene's visual load. Use an empty trailer to avoid overlap.",
+                 [id] { applyLoad(id, true); });
         m.list("Visual Load", &layout.type, {loads[0].label, loads[1].label, loads[2].label},
                "Decorative objects only. Adjust placement, then select Apply Load.")
             .integer("Quantity", &layout.count, 1, 4, 1, "%d", "Number of objects along the bed.")

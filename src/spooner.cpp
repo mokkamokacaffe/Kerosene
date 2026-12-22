@@ -1241,6 +1241,25 @@ void levelSel() {
     const Vector3 d = rotDeg(r->e);
     setRotDeg(r->e, vec(0.f, 0.f, d.z));
 }
+// Observe delayed removal of vehicle props without issuing another delete.
+struct CargoWatch { Entity object, parent; uint64_t model; double start, next; };
+std::vector<CargoWatch> cargoWatches;
+void checkCargoDeletes(double now) {
+    for (auto it = cargoWatches.begin(); it != cargoWatches.end();) {
+        if (now < it->next) { ++it; continue; }
+        const bool present = game::exists(it->object) && game::modelOf(it->object) == it->model;
+        const bool attached = present && ENTITY::IS_ENTITY_ATTACHED(it->object) &&
+                              ENTITY::GET_ENTITY_ATTACHED_TO(it->object) == it->parent;
+        if (present && now - it->start < 2.) { it->next = now + .2; ++it; continue; }
+        util::log("TRAILER CARGO DELETE model=%016llX elapsed=%.2f result=%s",
+                  (unsigned long long)it->model, now - it->start,
+                  !present ? "absent" : attached ? "still-attached" : "detached");
+        if (!present) util::notify("Cargo object no longer present");
+        else if (attached) util::notify("Cargo object still attached");
+        else util::notify("Cargo detached but still present");
+        it = cargoWatches.erase(it);
+    }
+}
 void deleteSel() {
     Rec* r = needSel();
     if (!r) return;
@@ -1249,7 +1268,20 @@ void deleteSel() {
     if (r->e == Entity(game::me())) return util::notify("That's you");
     if (g_grabbing && g_grabE == r->e) endGrab();
     Entity e = r->e;
+    Entity carrier{};
+    if (game::nativeOk(0x40A63F48119529C5ull) && game::nativeOk(0x75A99B7EA928EC77ull) &&
+        ENTITY::IS_ENTITY_AN_OBJECT(e) && ENTITY::IS_ENTITY_ATTACHED(e)) {
+        const Entity parent = ENTITY::GET_ENTITY_ATTACHED_TO(e);
+        if (game::exists(parent) && ENTITY::IS_ENTITY_A_VEHICLE(parent)) carrier = parent;
+    }
+    const auto model = carrier.valid() ? game::modelOf(e) : 0;
     if (game::deleteEntity(e)) util::notify("Deleted %s", n.c_str());
+    else if (model && cargoWatches.size() < 8) {
+        const double now = util::now();
+        cargoWatches.push_back({e, carrier, model, now, now + .15});
+        util::log("TRAILER CARGO DELETE model=%016llX result=pending", (unsigned long long)model);
+        util::notify("Checking cargo removal...");
+    }
     else util::notify("Couldn't delete %s", n.c_str());
     prune();
 }
@@ -2661,6 +2693,7 @@ int buildMenu() {
 }
 
 void tick(double now, float dt) {
+    checkCargoDeletes(now);
     g_keysOff = ui::textInputActive() || ui::capturingKey();
     if (ui::keyPressed(ui::hotkey(ui::Hotkey::Spooner)) && !g_keysOff) g_want = !g_want;
 

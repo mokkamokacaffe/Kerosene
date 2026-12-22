@@ -23,6 +23,7 @@ static int poolReads = 0;
 static bool unavailable = false;
 static uint64_t rayOnly = 0, lateObject = 0;
 static int probes = 0, initialReads = 0;
+static bool ignoredPlayer = true;
 static std::map<uint64_t, NativeWatcher> watchers;
 
 static int worldObjects(int kind, Entity* out, int cap) {
@@ -49,13 +50,14 @@ bool native(const std::string& n) {
     const auto& c = g_cells;
     if (rayOnly && n == "START_EXPENSIVE_SYNCHRONOUS_SHAPE_TEST_LOS_PROBE") {
         ++probes;
+        ignoredPlayer &= c.size() == 8 && c[5] == PLAYER;
         g_ret[0] = 7;
         return true;
     }
     if (rayOnly && n == "GET_SHAPE_TEST_RESULT" && c.size() == 6 && c[0] == 7) {
         *reinterpret_cast<uint64_t*>(c[1]) = 1;
         auto* entity = reinterpret_cast<uint64_t*>(c[4]);
-        entity[0] = rayOnly;
+        entity[0] = probes % 5 == 4 ? rayOnly : 0;
         entity[1] = 0xBEEF;
         g_ret[0] = 2;
         return true;
@@ -560,7 +562,7 @@ static int run() {
         back();
         unavailable = true;
         CHECK(press("Inspect Cargo"), "cargo: request a report without the pool API");
-        frames(20);
+        frames(35);
         CHECK(hasRow("Scan Unavailable") && hasRow("Trailer Model") && !hasRow("Attached Objects"),
               "cargo: an unavailable pool never reports zero objects");
         unavailable = false;
@@ -568,7 +570,7 @@ static int run() {
         const Ent beforeNearby = W.at(PLAYER);
         W[PLAYER].x = 100; W[PLAYER].y = 200; W[PLAYER].z = 30;
         CHECK(press("Inspect Nearby Trailer") && press("trailerbox"), "cargo: inspect a second trailer without hitching it");
-        frames(20);
+        frames(35);
         CHECK(ui::testRowValue(report, "Trailer Model") == "trailerbox" && attached == bed &&
               ui::testRowValue(report, "Attached Objects") == "0",
               "cargo: inspecting a nearby trailer preserves the original hitch and isolates its objects");
@@ -629,7 +631,7 @@ static int run() {
         rayOnly = left; lateObject = right; initialReads = poolReads;
         CHECK(press("Existing Cargo"), "cargo: open the attached load");
         frames(30);
-        CHECK(ui::testCurrentTitle() == "Existing Cargo" && probes == 30 && poolReads == initialReads + 2,
+        CHECK(ui::testCurrentTitle() == "Existing Cargo" && probes == 50 && ignoredPlayer && poolReads == initialReads + 2,
               "cargo: bounded probes between two pool reads");
         CHECK(hasRow("1. Cylindrical Roll") && hasRow("2. Cylindrical Roll") && hasRow("3. Pallet Bags") &&
               !hasRow("4. Pallet Bags"), "cargo: recover ray-only and late rolls while excluding the loose bag");
@@ -637,9 +639,10 @@ static int run() {
               ui::testRowValue(ui::currentMenu(), "Model") == "BCAD93BF2C8F80F4", "cargo: inspect the exact roll model");
         back();
         parent.erase(bags);
+        W[left].model = W[right].model = 0xD9C76F524F223BE7ull;
         CHECK(press("Rescan"), "cargo: rescan in place");
         frames(30);
-        CHECK(!hasRow("3. Pallet Bags") && hasRow("2. Cylindrical Roll") && probes == 60,
+        CHECK(!hasRow("3. Pallet Bags") && hasRow("1. Wrapped Bundle") && hasRow("2. Wrapped Bundle") && probes == 100,
               "cargo: repeated hits are deduplicated and detached items disappear");
         CHECK(press("Cargo Report") && ui::testRowValue(ui::currentMenu(), "Attached Objects") == "2",
               "cargo: details and report share one snapshot");
@@ -734,6 +737,17 @@ static int run() {
           "trailer: unload releases cargo that still refuses deletion");
     refuseDelete = 0;
     CHECK(press("Empty Bed") && !objects(0), "trailer: retry cleanup after the simulated release");
+    rolling = bed;
+    CHECK(press("Randomize Cargo Load") && !objects(0), "cargo: no random loads while moving");
+    rolling = 0;
+    CHECK(press("Randomize Cargo Load"), "cargo: randomize parked trailer");
+    frames(70);
+    CHECK(objects(0) >= 1 && objects(0) <= 4 && alive(other), "cargo: bounded random load");
+    const auto firstLoad = W.at(firstProp()).model;
+    CHECK(press("Randomize Cargo Load"), "cargo: reroll");
+    frames(70);
+    CHECK(objects(0) && !objects(firstLoad) && alive(other), "cargo: replace with a different load");
+    CHECK(press("Empty Bed") && !objects(0) && alive(other), "cargo: remove only generated props");
     detachOnSpawn = true;
     CHECK(apply() && !attached && objects(0) == 0 && alive(other), "trailer: detach during a worker yield leaves no orphan");
     bool tiresOnBed = true;

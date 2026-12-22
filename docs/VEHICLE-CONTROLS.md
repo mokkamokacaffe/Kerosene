@@ -42,7 +42,9 @@ Use **Vehicle → Doors** to control individual panels and **Vehicle → Headlig
 
 Open **Cargo → Existing Cargo** while stopped. Without a hitch, choose a trailer within 50 m. Each attached object has a separate entry, even when several have the same model. Select an entry for its model, position and attachment type. A nested object is linked through another object.
 
-Use **Rescan** after moving and stopping. **Cargo Report** lists nearby objects separately. The scanner checks loaded objects twice and probes the bed between checks. Hidden props may be missed, and attachments can include accessories. The list is a snapshot. Opening it leaves the load alone.
+Use **Rescan** after moving and stopping. **Cargo Report** lists nearby objects separately. The scanner checks loaded objects twice and probes the bed from above and both sides between checks. Hidden props may be missed, and attachments can include accessories. The list is a snapshot. Opening it leaves the load alone.
+
+On supported hitched trailers, park and choose **Cargo → Randomize Cargo Load** to try a different decorative load. Start with an empty trailer because existing cargo can overlap the new props. Adjust the sliders and select **Apply Load** to refine placement. **Empty Bed** removes only props added by these controls.
 
 Open **Cargo → Inspect Cargo** while stopped for a snapshot of the hitched trailer. For a parked trailer within 50 m, use **Inspect Nearby Trailer** and choose its model and distance. This leaves the hitch and load alone.
 
