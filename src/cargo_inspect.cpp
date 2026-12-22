@@ -9,7 +9,7 @@
 
 namespace cargoInspect {
 namespace {
-int reportPage, nearbyPage;
+int reportPage, nearbyPage, existingPage, choosePage, detailPage, scanPage;
 unsigned generation = 0;
 struct Target {
     Vehicle trailer;
@@ -20,7 +20,10 @@ struct Observation {
     std::string name;
     Vector3 offset;
     int depth;  // 0: spatial candidate only
+    uint64_t model;
 };
+Target selected{};
+Observation detail{};
 struct Report {
     unsigned id = 0;
     std::string model, reason;
@@ -132,10 +135,16 @@ void inspectObject(const Target& t, Object obj, Vector3 lo, Vector3 hi, bool par
     if (depth) ++out.attached;
     else ++out.nearby;
     // Bound both log and UI volume even beside a dense pile of scenery.
-    if (out.objects.size() >= 64) { out.partial = true; return; }
+    if (out.objects.size() >= 64) {
+        out.partial = true;
+        if (!depth) return;
+        auto loose = std::find_if(out.objects.begin(), out.objects.end(), [](const Observation& o) { return !o.depth; });
+        if (loose == out.objects.end()) return;
+        out.objects.erase(loose);
+    }
     const auto key = game::modelOf(obj);
     const auto name = objectLabel(key);
-    out.objects.push_back({name, local, depth});
+    out.objects.push_back({name, local, depth, key});
     const auto rotation = ENTITY::GET_ENTITY_ROTATION(obj, 2);
     util::log("TRAILER CARGO #%u %s model=%016llX name=%s depth=%d local=(%.2f,%.2f,%.2f) world_rot=(%.3f,%.3f,%.3f)",
               out.id, depth ? "attached" : "nearby", (unsigned long long)key, name.c_str(), depth,
@@ -143,7 +152,22 @@ void inspectObject(const Target& t, Object obj, Vector3 lo, Vector3 hi, bool par
 }
 
 bool scanning(unsigned id, const Target& t) {
-    return id == generation && ui::isOpen() && ui::currentMenu() == reportPage && valid(t);
+    return id == generation && ui::isOpen() && ui::currentMenu() == scanPage && valid(t);
+}
+
+// Spooner can pick props that have no entry in the first script object snapshot.
+// Probe the bed in trailer coordinates. A hit only supplies a candidate handle.
+Object probe(const Vehicle& v, Vector3 from, Vector3 to, int& completed) {
+    from = ENTITY::GET_OFFSET_FROM_ENTITY_IN_WORLD_COORDS(v, from);
+    to = ENTITY::GET_OFFSET_FROM_ENTITY_IN_WORLD_COORDS(v, to);
+    if (!finitePoint(from) || !finitePoint(to)) return {};
+    const int handle = SHAPETEST::START_EXPENSIVE_SYNCHRONOUS_SHAPE_TEST_LOS_PROBE(from, to, -1, v, 7);
+    if (!handle) return {};
+    alignas(16) uint64_t hit[2]{}, end[2]{}, normal[2]{}, entity[2]{};
+    if (vh::invoke<uint32_t>(0xAEF704E212175383ull, handle, hit, end, normal, entity, FALSE) != 2) return {};
+    ++completed;
+    if (!(hit[0] & 255)) return {};
+    return Object{entity[0], entity[1]};
 }
 
 void scan(const Target& t, Report& out) {
@@ -152,7 +176,7 @@ void scan(const Target& t, Report& out) {
     cargoTrace::mark(t.trailer, out.id);
     inspectParts(t.trailer, out);
     auto get = pool();
-    if (!get || !game::nativeOk(0xD3651963B68394E5ull) || !game::nativeOk(0x5C8A0210F5D85AB9ull)) {
+    if (!game::nativeOk(0xD3651963B68394E5ull) || !game::nativeOk(0x5C8A0210F5D85AB9ull)) {
         out.reason = "Object inspection unavailable. Check ViceHook and the game build.";
         return;
     }
@@ -167,34 +191,77 @@ void scan(const Target& t, Report& out) {
     const auto rotation = ENTITY::GET_ENTITY_ROTATION(t.trailer, 2);
     util::log("TRAILER CARGO #%u parent_check=%d measured=%d bounds=(%.2f,%.2f,%.2f)..(%.2f,%.2f,%.2f) world_rot=(%.3f,%.3f,%.3f)",
               out.id, int(out.parents), int(measured), lo.x, lo.y, lo.z, hi.x, hi.y, hi.z, rotation.x, rotation.y, rotation.z);
-    // Request one snapshot, then process in bounded slices on the script worker.
+    // Merge two samples around the probes, retaining distinct objects of the same model.
     std::vector<Entity> objects(8192);
-    out.total = get(VH_WORLD_OBJECTS, objects.data(), int(objects.size()));
-    if (out.total < 0) {
+    std::vector<Entity> candidates;
+    std::set<std::pair<uint64_t,uint64_t>> seen;
+    auto collect = [&](Entity e) {
+        if (e.valid() && seen.emplace(e.a, e.b).second) candidates.push_back(e);
+    };
+    auto snapshot = [&] {
+        const int count = get ? get(VH_WORLD_OBJECTS, objects.data(), int(objects.size())) : -1;
+        if (count < 0 || count > int(objects.size())) out.partial = true;
+        for (int i = 0; i < count && i < int(objects.size()); ++i) collect(objects[i]);
+        return count;
+    };
+    const int first = snapshot();
+    const size_t before = candidates.size();
+    int completed = 0;
+    if (game::nativeOk(0x4F1ED7B7E7660CD7ull) && game::nativeOk(0x5CE1AA79C886F927ull) &&
+        game::nativeOk(0xAEF704E212175383ull)) {
+        for (int row = 0; row < 10; ++row) {
+            WAIT(0);
+            if (!scanning(out.id, t)) return;
+            const float y = lo.y + (row + .5f) * (hi.y - lo.y) / 10.f;
+            for (float lane : {.25f, .5f, .75f}) {
+                const float x = lo.x + (hi.x - lo.x) * lane;
+                collect(probe(t.trailer, game::vec(x, y, hi.z + 3.5f), game::vec(x, y, lo.z), completed));
+            }
+        }
+    }
+    WAIT(0);
+    if (!scanning(out.id, t)) return;
+    const size_t extra = candidates.size() - before;
+    const int last = snapshot();
+    util::log("TRAILER CARGO #%u first=%d probes=%d new_hits=%zu last=%d unique=%zu",
+              out.id, first, completed, extra, last, candidates.size());
+    out.total = std::max(first, last);
+    if (out.total < 0 && !completed) {
         out.reason = "ViceHook could not read the object pool. Fitted parts are shown below.";
         return;
     }
-    out.partial = !out.parents || !measured || out.total > int(objects.size());
-    std::set<std::pair<uint64_t,uint64_t>> seen;
-    for (int i = 0; i < out.total && i < int(objects.size()); ++i) {
+    if (out.total < 0) out.total = 0; // probe-only results are always partial
+    out.partial |= !out.parents || !measured || completed != 30;
+    for (size_t i = 0; i < candidates.size(); ++i) {
         if (i && i % 96 == 0) {
             WAIT(0);
             if (!scanning(out.id, t)) return;
         }
-        const auto obj = objects[i];
-        if (!obj.valid() || !seen.emplace(obj.a, obj.b).second) continue;
+        const auto obj = candidates[i];
         ++out.examined;
         inspectObject(t, obj, lo, hi, out.parents, out);
     }
     std::stable_sort(out.objects.begin(), out.objects.end(), [](const Observation& a, const Observation& b) {
-        return (a.depth > 0) > (b.depth > 0);
+        if ((a.depth > 0) != (b.depth > 0)) return a.depth > 0;
+        if (a.offset.y != b.offset.y) return a.offset.y > b.offset.y;
+        return a.offset.x < b.offset.x;
     });
 }
 
-void inspect(Target t) {
-    if (jobs::busy()) return util::notify("Wait for the current job to finish.");
-    if (!valid(t)) return util::notify("Stop near the selected trailer and try again.");
+void inspect(Target t, bool existing = false, bool openingLink = false) {
+    const int page = existing ? existingPage : reportPage;
+    selected = t;
+    scanPage = page;
     const unsigned id = ++generation;
+    report = {};
+    if (jobs::busy()) report.reason = "Wait for the current job to finish.";
+    else if (!valid(t)) report.reason = "Stop near the selected trailer and try again.";
+    if (!report.reason.empty()) {
+        if (openingLink) return;
+        if (ui::currentMenu() == page) ui::refresh();
+        else ui::push(page);
+        return;
+    }
     if (!jobs::post("Inspect Cargo", [id, t] {
         Report result;
         result.id = id;
@@ -210,11 +277,12 @@ void inspect(Target t) {
                       result.total, result.examined, result.attached, result.nearby, int(result.partial), result.reason.c_str());
         }
         report = std::move(result);
-        if (ui::isOpen() && ui::currentMenu() == reportPage) ui::refresh();
+        if (ui::isOpen() && ui::currentMenu() == scanPage) ui::refresh();
     })) return;
-    report = {};
     report.pending = true;
-    ui::push(reportPage);
+    if (openingLink) return;
+    if (ui::currentMenu() == page) ui::refresh();
+    else ui::push(page);
 }
 
 void buildReport(ui::Menu& m) {
@@ -243,7 +311,48 @@ void buildReport(ui::Menu& m) {
     m.info("ViceHook.log", "Search for TRAILER CARGO and TRAILER PROPSET.", [] { return util::fmt("#%u", report.id); });
 }
 
-void buildNearby(ui::Menu& m) {
+std::string friendly(const Observation& item) {
+    if (item.model == 0xBCAD93BF2C8F80F4ull) return i18n::tr("Cylindrical Roll");
+    if (item.name == "prop_am_pallet_bag_02a") return i18n::tr("Pallet Bags");
+    if (item.name == "prop_am_haybale_stack_01a") return i18n::tr("Hay Bale Stack");
+    if (item.name == "prop_am_haybale_01a") return i18n::tr("Hay Bale");
+    if (item.name == "prop_am_barrel_plastic_01a") return i18n::tr("Plastic Barrel");
+    if (item.name == "prop_am_membrane_roll_01a") return i18n::tr("Membrane Roll");
+    return item.name;
+}
+
+void buildDetail(ui::Menu& m) {
+    m.info("Object", "Recorded during the last scan.", [] { return friendly(detail); });
+    m.info("Model", detail.name, [] { return util::fmt("%016llX", (unsigned long long)detail.model); });
+    m.info("Attachment", "Direct means attached to the trailer itself. Nested means attached through another object.",
+           [] { return i18n::tr(detail.depth == 1 ? "Direct" : "Nested"); });
+    m.info("Across", "Positive values are to the right of the trailer origin.", [] { return util::fmt("%.2f m", detail.offset.x); });
+    m.info("Along", "Positive values are towards the front.", [] { return util::fmt("%.2f m", detail.offset.y); });
+    m.info("Height", "Measured from the trailer origin.", [] { return util::fmt("%.2f m", detail.offset.z); });
+}
+
+void buildExisting(ui::Menu& m) {
+    if (report.pending) return buildReport(m);
+    m.action("Rescan", "Check this trailer again while stopped.", [] { inspect(selected, true); });
+    if (!report.reason.empty()) m.info("Scan Unavailable", report.reason);
+    if (!report.id || report.total < 0) return;
+    m.info("Trailer Model", "Snapshot of attached objects. Accessories may also appear.", [] { return report.model; });
+    if (!report.parents) m.info("Attachment Check Unavailable", "Nearby objects cannot be confirmed as cargo.");
+    else if (!report.attached) m.info("No Confirmed Cargo", "Some loads may be hidden. Stop beside the trailer and rescan.");
+    else {
+        int index = 0;
+        for (const auto& item : report.objects) {
+            if (!item.depth) continue;
+            m.link(std::to_string(++index) + ". " + friendly(item), detailPage,
+                   "View the model and position recorded during this scan.", [item] { detail = item; })
+             .val([x = item.offset.x] { return i18n::tr(x < -.15f ? "Left" : x > .15f ? "Right" : "Centre"); });
+        }
+    }
+    if (report.partial) m.info("Partial Scan", "Some objects or attachment details may be missing.");
+    m.link("Cargo Report", reportPage, "View unconfirmed nearby objects and fitted parts separately.");
+}
+
+void buildNearby(ui::Menu& m, bool existing) {
     m.action("Rescan", "Refresh the list of nearby trailers.", [] { ui::refresh(); });
     const auto player = game::me();
     if (!game::exists(player)) return;
@@ -268,7 +377,8 @@ void buildNearby(ui::Menu& m) {
     std::sort(options.begin(), options.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
     for (const auto& option : options) {
         const auto t = option.second;
-        m.action(modelLabel(t.model), "Inspect this trailer in place. No hitch or cargo changes.", [t] { inspect(t); })
+        m.action(modelLabel(t.model), "Inspect this trailer in place. No hitch or cargo changes.",
+                 [t, existing] { inspect(t, existing); })
             .val([d = option.first] { return util::fmt("%.1f m", d); });
     }
     if (options.empty()) m.info("No nearby trailers", "Move within 50 m of a trailer and rescan.");
@@ -278,12 +388,27 @@ void buildNearby(ui::Menu& m) {
 void build() {
     reportPage = ui::create("Cargo Report", "trailer_cargo_report");
     nearbyPage = ui::create("Inspect Nearby Trailer", "trailer_cargo_nearby");
-    for (const int page : {reportPage, nearbyPage}) {
+    existingPage = ui::create("Existing Cargo", "trailer_existing_cargo");
+    choosePage = ui::create("Choose Trailer", "trailer_existing_choose");
+    detailPage = ui::create("Cargo Details", "trailer_cargo_detail");
+    for (const int page : {reportPage, nearbyPage, existingPage, choosePage, detailPage}) {
         ui::get(page).remember = false;
         ui::get(page).noSearch = true;
     }
     ui::get(reportPage).rebuild = buildReport;
-    ui::get(nearbyPage).rebuild = buildNearby;
+    ui::get(nearbyPage).rebuild = [](ui::Menu& m) { buildNearby(m, false); };
+    ui::get(choosePage).rebuild = [](ui::Menu& m) { buildNearby(m, true); };
+    ui::get(existingPage).rebuild = buildExisting;
+    ui::get(detailPage).rebuild = buildDetail;
+}
+
+void existingLink(ui::Menu& m, Vehicle attached) {
+    if (!attached.valid()) {
+        m.link("Existing Cargo", choosePage, "Choose a parked trailer within 50 m to inspect its load.");
+        return;
+    }
+    const Target t{attached, game::modelOf(attached), true};
+    m.link("Existing Cargo", existingPage, "Scan attached objects without changing the load.", [t] { inspect(t, true, true); });
 }
 
 void addActions(ui::Menu& m, Vehicle attached) {
@@ -298,6 +423,8 @@ void addActions(ui::Menu& m, Vehicle attached) {
 
 void reset() {
     ++generation;
+    selected = {};
+    detail = {};
     report = {};
     cargoTrace::reset();
 }

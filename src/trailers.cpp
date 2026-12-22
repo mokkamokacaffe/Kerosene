@@ -888,9 +888,11 @@ void buildCargo(ui::Menu& m) {
     m.remember = false;
     if (!live(session)) {
         m.info("No trailer selected", "Inspect a nearby trailer without hitching it. Return to Trailer Management to change the selection.");
+        cargoInspect::existingLink(m, {});
         cargoInspect::addActions(m, {});
         return;
     }
+    cargoInspect::existingLink(m, target.trailer);
     const unsigned id = session;
     if (contains(Catalog{}.slots, kCargo))
         m.link("Cargo Parts", parts, "Change or empty the game's Cargo slot.", [] { slot = kCargo; });

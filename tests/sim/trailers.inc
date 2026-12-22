@@ -21,6 +21,8 @@ static bool puncture = false, refuseStock = false;
 static uint64_t refuseDelete = 0, releasedProp = 0;
 static int poolReads = 0;
 static bool unavailable = false;
+static uint64_t rayOnly = 0, lateObject = 0;
+static int probes = 0, initialReads = 0;
 static std::map<uint64_t, NativeWatcher> watchers;
 
 static int worldObjects(int kind, Entity* out, int cap) {
@@ -29,6 +31,7 @@ static int worldObjects(int kind, Entity* out, int cap) {
     if (unavailable) return -1;
     int n = 0;
     for (const auto& [id, e] : W) {
+        if (id == rayOnly || (id == lateObject && poolReads == initialReads + 1)) continue;
         if (e.kind != (kind == VH_WORLD_OBJECTS ? 2 : 1) || e.deleted) continue;
         if (out && n < cap) out[n] = Entity{id, 0xBEEF};
         ++n;
@@ -44,6 +47,19 @@ static BOOL watchNative(uint64_t id, NativeWatcher fn) {
 
 bool native(const std::string& n) {
     const auto& c = g_cells;
+    if (rayOnly && n == "START_EXPENSIVE_SYNCHRONOUS_SHAPE_TEST_LOS_PROBE") {
+        ++probes;
+        g_ret[0] = 7;
+        return true;
+    }
+    if (rayOnly && n == "GET_SHAPE_TEST_RESULT" && c.size() == 6 && c[0] == 7) {
+        *reinterpret_cast<uint64_t*>(c[1]) = 1;
+        auto* entity = reinterpret_cast<uint64_t*>(c[4]);
+        entity[0] = rayOnly;
+        entity[1] = 0xBEEF;
+        g_ret[0] = 2;
+        return true;
+    }
     if (refuseDelete && (n == "DELETE_ENTITY" || n == "SET_ENTITY_AS_NO_LONGER_NEEDED") &&
         c[0] && *reinterpret_cast<const uint64_t*>(c[0]) == refuseDelete) {
         if (n == "SET_ENTITY_AS_NO_LONGER_NEEDED") releasedProp = refuseDelete;
@@ -595,6 +611,43 @@ static int run() {
         W.at(other) = ambient;
         parent.erase(barrel);
         W.erase(barrel);
+    }
+    {
+        // Loaded flatbed in Larp: two identical rolls, one pallet and one loose lookalike.
+        const auto original = parent;
+        const auto saved = W.at(other);
+        const auto left = parent.begin()->first, right = parent.rbegin()->first;
+        const auto oldLeft = W.at(left), oldRight = W.at(right);
+        W[left].model = W[right].model = 0xBCAD93BF2C8F80F4ull;
+        W[left].x = 99.2f; W[right].x = 100.73f;
+        W[left].y = 198.27f; W[right].y = 198.31f;
+        W[left].z = W[right].z = 30.39f;
+        W[other].model = mkey("prop_am_pallet_bag_02a");
+        W[other].y = 196.28f;
+        const auto bags = newEnt(2, W[other].model, 100, 196.21f, 30.4f, 0);
+        parent[bags] = bed;
+        rayOnly = left; lateObject = right; initialReads = poolReads;
+        CHECK(press("Existing Cargo"), "cargo: open the attached load");
+        frames(30);
+        CHECK(ui::testCurrentTitle() == "Existing Cargo" && probes == 30 && poolReads == initialReads + 2,
+              "cargo: bounded probes between two pool reads");
+        CHECK(hasRow("1. Cylindrical Roll") && hasRow("2. Cylindrical Roll") && hasRow("3. Pallet Bags") &&
+              !hasRow("4. Pallet Bags"), "cargo: recover ray-only and late rolls while excluding the loose bag");
+        CHECK(press("2. Cylindrical Roll") && ui::testCurrentTitle() == "Cargo Details" &&
+              ui::testRowValue(ui::currentMenu(), "Model") == "BCAD93BF2C8F80F4", "cargo: inspect the exact roll model");
+        back();
+        parent.erase(bags);
+        CHECK(press("Rescan"), "cargo: rescan in place");
+        frames(30);
+        CHECK(!hasRow("3. Pallet Bags") && hasRow("2. Cylindrical Roll") && probes == 60,
+              "cargo: repeated hits are deduplicated and detached items disappear");
+        CHECK(press("Cargo Report") && ui::testRowValue(ui::currentMenu(), "Attached Objects") == "2",
+              "cargo: details and report share one snapshot");
+        back(); back();
+        CHECK(ui::testCurrentTitle() == "Cargo" && original == parent && attached == bed,
+              "cargo: inspecting leaves the hitch and its load intact");
+        rayOnly = lateObject = 0;
+        W.erase(bags); W[left] = oldLeft; W[right] = oldRight; W[other] = saved;
     }
     selectRow("Visual Load", 12); tap(VK_RIGHT); frames(4);
     CHECK(apply() && objects(mkey("prop_am_rub_rubble_01a")) == 2 && objects(0) == 2, "trailer: replace, do not pile up");

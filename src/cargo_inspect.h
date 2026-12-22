@@ -10,6 +10,7 @@ void reset();
 
 namespace cargoInspect {
 void build();
+void existingLink(ui::Menu& m, Vehicle attached);
 void addActions(ui::Menu& m, Vehicle attached);
 void reset();
 }
