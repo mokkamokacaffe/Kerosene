@@ -133,8 +133,11 @@ static int run() {
     g_pedOk.insert(PLAYER_KEY);
     for (const char* model : {"hauler", "baletrailer", "trailerbox", "dorado", "quadtrailer", "metrotrain2", "freightgrain"})
         g_vehKeys.insert(mkey(model));
-    for (const char* model : {"prop_am_haybale_01a", "prop_am_rub_rubble_01a", "prop_am_sandbag_01b"})
+    for (const char* model : {"prop_am_haybale_01a", "prop_am_rub_rubble_01a", "prop_am_sandbag_01b"}) {
         g_objKeys.insert(mkey(model));
+        g_simDims[mkey(model)] = {{-.3f,-.3f,0.f},{.3f,.3f,.55f}};
+    }
+    g_simDims[mkey("baletrailer")] = {{-1.f,-3.f,-.7f},{1.f,3.f,.4f}};
     simGetPadState() = reinterpret_cast<FARPROC>(&simGetPadStateFn);
     const uint32_t rims = 0x975AC445, brakes = 0x3A25339A, cargo = 0xD450D996;
     const uint32_t rim = 0x8E878567, brake = 0xCC77E5BB, load = 0x3FBCCE02;
@@ -748,6 +751,42 @@ static int run() {
     frames(70);
     CHECK(objects(0) && !objects(firstLoad) && alive(other), "cargo: replace with a different load");
     CHECK(press("Empty Bed") && !objects(0) && alive(other), "cargo: remove only generated props");
+    {
+        const auto hay = mkey("prop_am_haybale_01a"), sand = mkey("prop_am_sandbag_01b");
+        const auto one = newEnt(2, hay, 100, 195, 30.44f, 0);
+        const auto two = newEnt(2, hay, 100, 194, 30.44f, 0);
+        parent[one] = parent[two] = bed;
+        CHECK(press("Existing Cargo"), "cargo: scan matching bales for editing");
+        frames(40);
+        CHECK(press("1. Hay Bale") && hasRow("Highlight Object") && press("Replace With") &&
+              press("Construction") && hasRow("Sandbags"), "cargo: select a specific bale and category");
+        reject = true;
+        CHECK(press("Sandbags"), "cargo: exercise rejected attachment");
+        frames(50);
+        reject = false;
+        CHECK(alive(one) && alive(two) && !objects(sand), "cargo: failed staging preserves both originals");
+        refuseDelete = one;
+        CHECK(press("Sandbags"), "cargo: exercise rejected original removal");
+        frames(65);
+        refuseDelete = 0;
+        CHECK(alive(one) && alive(two) && !objects(sand), "cargo: failed removal rolls back the staged replacement");
+        CHECK(press("Sandbags"), "cargo: apply individual replacement");
+        frames(60);
+        CHECK(!alive(one) && alive(two) && objects(sand) == 1 && ui::testCurrentTitle() == "Cargo Details",
+              "cargo: replace only the selected object");
+        back(); back();
+        CHECK(press("Add Cargo") && press("Agricultural") && press("Hay Bale"), "cargo: exercise incomplete scan");
+        frames(50);
+        CHECK(objects(hay) == 1 && alive(two) && ui::testCurrentTitle() == "Compatible Cargo",
+              "cargo: refuse auto-placement without complete probes");
+        rayOnly = two;
+        CHECK(press("Hay Bale"), "cargo: append an item with a complete scan");
+        frames(70);
+        rayOnly = 0;
+        CHECK(objects(hay) == 2 && objects(sand) == 1 && alive(two), "cargo: place around attached cargo");
+        CHECK(press("Empty Bed") && objects(0) == 1 && alive(two), "cargo: empty keeps untouched natural bale");
+        parent.erase(one); parent.erase(two); W.erase(one); W.erase(two);
+    }
     detachOnSpawn = true;
     CHECK(apply() && !attached && objects(0) == 0 && alive(other), "trailer: detach during a worker yield leaves no orphan");
     bool tiresOnBed = true;

@@ -2602,6 +2602,18 @@ std::string status() {
 }
 }  // namespace
 
+bool cargoBounds(uint64_t model, Vector3& lo, Vector3& hi) {
+    const auto b = dims(model);
+    lo = b.mn;
+    hi = b.mx;
+    return b.real;
+}
+
+Vector3 cargoRotation(Entity carrier, Entity object) {
+    const auto d = toDeg(mulM(transposeM(axesOf(carrier)), axesOf(object)));
+    return vec(degToEnt(d.x), degToEnt(d.y), degToEnt(d.z));
+}
+
 // ============================================================================================
 //  public
 // ============================================================================================

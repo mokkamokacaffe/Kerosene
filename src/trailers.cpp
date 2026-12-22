@@ -786,19 +786,28 @@ Layout layout, applied;
 struct Prop { Object handle; uint64_t key; };
 // Failed removals belong to the addon, even after the player changes hitches.
 // Keep them separate from the active load and from the next job's staging list.
-std::vector<Prop> props, pending, cleanup;
+std::vector<Prop> props, pending, cleanup, individual;
 unsigned request = 0;
+double cleanupCheck = 0;
+
+bool gone(const Prop& p) {
+    return !game::exists(p.handle) || game::modelOf(p.handle) != p.key;
+}
+
+void checkRemovals() {
+    cleanup.erase(std::remove_if(cleanup.begin(), cleanup.end(), gone), cleanup.end());
+}
 
 bool visualBed() {
     const auto* model = models::find(models::VEHICLES, game::modelOf(target.trailer));
     if (!model) return false;
     const auto& name = model->name;
-    return name == "trailers" || name == "trailersmall" || name == "baletrailer" ||
+    return name == "trailers" || name == "trailersmall" || name == "quadtrailer" || name == "baletrailer" ||
            name == "graintrailer" || name == "trailertip" || name == "trailergooseneck";
 }
 
 bool removeProp(Prop prop) {
-    return !game::exists(prop.handle) || game::modelOf(prop.handle) != prop.key || game::deleteEntity(prop.handle);
+    return gone(prop) || game::deleteEntity(prop.handle);
 }
 
 void retryCleanup() {
@@ -807,17 +816,19 @@ void retryCleanup() {
 
 void removeAll(std::vector<Prop>& objects) {
     for (auto p : objects) if (!removeProp(p)) {
-        util::log("trailer: failed to remove visual cargo %016llX", (unsigned long long)p.key);
+        util::log("TRAILER CARGO CLEANUP pending=%016llX", (unsigned long long)p.key);
         cleanup.push_back(p);
     }
     objects.clear();
 }
 
 void emptyBed() {
+    cleanupCheck = 0;
     ++request;  // invalidate any in-flight spawn, including one for this same trailer
     retryCleanup();
     removeAll(pending);
     removeAll(props);
+    removeAll(individual);
 }
 
 void unloadNow() {
@@ -847,7 +858,7 @@ void applyLoad(unsigned id, bool randomize = false) {
         l.spacing = 2.f;
         const auto model = game::modelOf(target.trailer);
         if (model == util::modelKey("trailers")) l.height = .4f;
-        if (model == util::modelKey("trailersmall")) l.height = .3f;
+        if (model == util::modelKey("trailersmall") || model == util::modelKey("quadtrailer")) l.height = .3f;
         else if (vehicles::bodyBounds(target.trailer, lo, hi)) {
             l.forward = std::clamp((lo.y + hi.y) * .5f, -6.f, 6.f);
             const int limit = std::clamp(int((hi.y - lo.y) / l.spacing), 1, 4);
@@ -860,12 +871,21 @@ void applyLoad(unsigned id, bool randomize = false) {
     if (!game::modelValid(key)) return util::notify("Cargo model unavailable");
     const unsigned token = request + 1;
     const Vehicle t = target.trailer;
-    if (jobs::post("Loading trailer", [=] {
+    if (jobs::post("Loading trailer", [=]() mutable {
         if (token != request || !live(id)) return;
+        std::vector<Vector3> positions;
+        const auto bed = game::modelOf(t);
+        if (randomize && (bed == util::modelKey("trailers") || bed == util::modelKey("trailersmall") ||
+                          bed == util::modelKey("quadtrailer"))) {
+            if (!cargoInspect::placeLoad(t, key, l.count, positions))
+                return util::notify("No clear space found on this trailer.");
+            if (token != request || !live(id)) return;
+        }
         for (int i = 0; i < l.count; ++i) {
             const float y = l.forward + (i - (l.count - 1) * 0.5f) * l.spacing;
+            const Vector3 p = positions.empty() ? game::vec(0.f, y, l.height) : positions[i];
             Object obj{};
-            const bool created = game::createObject(key, game::offset(t, 0.f, y, l.height), &obj);
+            const bool created = game::createObject(key, game::offset(t, p.x, p.y, p.z), &obj);
             game::releaseModel(key);
             // The worker may have yielded while the model was loading.
             if (token != request || !live(id)) {
@@ -877,7 +897,7 @@ void applyLoad(unsigned id, bool randomize = false) {
                 pending.push_back({obj, key});
                 ENTITY::SET_ENTITY_AS_MISSION_ENTITY(obj, TRUE, TRUE);
                 ENTITY::SET_ENTITY_COLLISION(obj, FALSE, FALSE, FALSE);
-                ENTITY::ATTACH_ENTITY_TO_ENTITY(obj, t, 0, game::vec(0.f, y, l.height), game::vec(0, 0, 0),
+                ENTITY::ATTACH_ENTITY_TO_ENTITY(obj, t, 0, p, game::vec(0, 0, 0),
                                                 FALSE, FALSE, FALSE, FALSE, 2);
                 if (ENTITY::IS_ENTITY_ATTACHED_TO_ENTITY(obj, t)) continue;
             }
@@ -886,6 +906,14 @@ void applyLoad(unsigned id, bool randomize = false) {
         }
         // Keep the previous load until the entire replacement is attached.
         removeAll(props);
+        // A successful deletion can take several frames to become visible.
+        for (int i = 0; i < 24 && !cleanup.empty(); ++i) {
+            WAIT(0);
+            if (token != request) return;
+            if (!live(id)) { removeAll(pending); return; }
+            checkRemovals();
+            if (cleanup.empty()) util::log("TRAILER CARGO CLEANUP settled frames=%d", i + 1);
+        }
         if (!cleanup.empty()) {
             removeAll(pending);
             return util::notify("Could not remove previous cargo. Try Empty Bed again.");
@@ -894,8 +922,8 @@ void applyLoad(unsigned id, bool randomize = false) {
         applied = l;
         if (randomize) {
             layout = l;
-            util::log("TRAILER CARGO RANDOM model=%s count=%d height=%.2f forward=%.2f",
-                      loads[l.type].model, l.count, l.height, l.forward);
+            util::log("TRAILER CARGO RANDOM model=%s count=%d planned=%d",
+                      loads[l.type].model, l.count, int(!positions.empty()));
         }
     })) {
         request = token;
@@ -921,7 +949,8 @@ void buildCargo(ui::Menu& m) {
     if (contains(Catalog{}.slots, kCargo))
         m.link("Cargo Parts", parts, "Change or empty the game's Cargo slot.", [] { slot = kCargo; });
     if (supportsLoad()) {
-        m.action("Randomize Cargo Load", "Park first. Replace only Kerosene's visual load. Use an empty trailer to avoid overlap.",
+        cargoInspect::addLink(m, target.trailer);
+        m.action("Randomize Cargo Load", "Park first. Replace the generated load and keep individual items.",
                  [id] { applyLoad(id, true); });
         m.list("Visual Load", &layout.type, {loads[0].label, loads[1].label, loads[2].label},
                "Decorative objects only. Adjust placement, then select Apply Load.")
@@ -934,7 +963,7 @@ void buildCargo(ui::Menu& m) {
                     [id] {
                         if (!live(id)) return;
                         emptyBed();
-                        if (!cleanup.empty()) util::notify("Some cargo remains. Try Empty Bed again.");
+                        if (!cleanup.empty()) cleanupCheck = util::now() + .8;
                     });
     }
     cargoInspect::addActions(m, target.trailer);
@@ -1163,6 +1192,29 @@ void buildDesign(ui::Menu& m) {
 }
 }  // namespace
 
+bool canEditCargo(Vehicle trailer) {
+    return trailer == target.trailer && live(session) && parked(target.cab) && parked(trailer) &&
+           supportsLoad() && individual.size() < 64;
+}
+
+bool inVisualLoad(Entity e) {
+    return std::any_of(props.begin(), props.end(), [&](const Prop& p) { return p.handle == e && !gone(p); });
+}
+
+void adoptCargo(Object previous, Object replacement, uint64_t model) {
+    for (auto* list : {&props, &individual}) {
+        list->erase(std::remove_if(list->begin(), list->end(), [&](const Prop& p) {
+            return p.handle == previous || gone(p);
+        }), list->end());
+    }
+    individual.push_back({replacement, model});
+}
+
+void discardCargo(Object object, uint64_t model) {
+    Prop p{object, model};
+    if (!removeProp(p)) cleanup.push_back(p);
+}
+
 Vehicle attachedTrailer() { return current().trailer; }
 
 bool canSpawn(Vehicle v) {
@@ -1327,6 +1379,13 @@ static bool waitForHitch(double now) {
 }
 
 void tick(double now) {
+    cargoInspect::tick();
+    if (cleanupCheck && now >= cleanupCheck) {
+        cleanupCheck = 0;
+        checkRemovals();
+        util::log("TRAILER CARGO CLEANUP remaining=%zu", cleanup.size());
+        if (!cleanup.empty()) util::notify("Some cargo remains. Try Empty Bed again.");
+    }
     cargoTrace::tick(now);
     if (release.pending && now - release.started > 2.0) cancelRelease();
     if (change.cab.valid()) {

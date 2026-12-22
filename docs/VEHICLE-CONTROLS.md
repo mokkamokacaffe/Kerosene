@@ -44,7 +44,11 @@ Open **Cargo → Existing Cargo** while stopped. Without a hitch, choose a trail
 
 Use **Rescan** after moving and stopping. **Cargo Report** lists nearby objects separately. The scanner checks loaded objects twice and probes the bed from above and both sides between checks. Hidden props may be missed, and attachments can include accessories. The list is a snapshot. Opening it leaves the load alone.
 
-On supported hitched trailers, park and choose **Cargo → Randomize Cargo Load** to try a different decorative load. Start with an empty trailer because existing cargo can overlap the new props. Adjust the sliders and select **Apply Load** to refine placement. **Empty Bed** removes only props added by these controls.
+Park with a supported trailer hitched and open **Existing Cargo**. Select an item to mark it with a cyan cross. **Replace With** is available for recognized, directly attached cargo. Select a category or **All Compatible Objects**. Kerosene checks the new object's dimensions and attachment before requesting removal of the old object. If the game refuses removal, Kerosene tries to discard the replacement. Rescan to confirm the result. Replacing a natural prop removes it from the world. Emptying the bed won't restore it.
+
+**Add Cargo** looks for an unoccupied area using measured object bounds. **Randomize Cargo Load** replaces the generated group and keeps individual additions. On the flatbed, small utility trailer and Quad Trailer, randomization checks available space first. Other supported models use a fixed layout. The scanner can miss props, and deck heights are approximate. The **Apply Load** sliders use manual offsets and can overlap existing objects.
+
+**Empty Bed** clears generated objects and individual edits, leaving untouched game props alone. Saved configurations describe the manual load layout only. They do not preserve individual edits or automatically calculated positions.
 
 Open **Cargo → Inspect Cargo** while stopped for a snapshot of the hitched trailer. For a parked trailer within 50 m, use **Inspect Nearby Trailer** and choose its model and distance. This leaves the hitch and load alone.
 

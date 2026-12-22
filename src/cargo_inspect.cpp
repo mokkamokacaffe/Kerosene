@@ -1,11 +1,11 @@
-// Read-only observations of a particular trailer. A nearby object is not proof of ownership.
-// The report is a snapshot, never a list of handles for subsequent edits.
+// Nearby objects are evidence only. Revalidate a direct attachment before editing it.
 #include "cargo_inspect.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <set>
+#include <random>
 
 namespace cargoInspect {
 namespace {
@@ -21,9 +21,23 @@ struct Observation {
     Vector3 offset;
     int depth;  // 0: spatial candidate only
     uint64_t model;
+    Object object;
 };
 Target selected{};
 Observation detail{};
+bool highlight = true;
+int catalogPage, choicesPage, category = -1;
+bool adding = false;
+struct Choice { int group; const char* label; const char* model; };
+constexpr const char* categories[] = {"Agricultural", "Construction", "Barrels & Containers",
+                                      "Crates & Pallets", "Industrial", "Commercial"};
+constexpr Choice catalog[] = {
+    {0,"Hay Bale","prop_am_haybale_01a"}, {0,"Hay Bale Stack","prop_am_haybale_stack_01a"},
+    {1,"Rubble","prop_am_rub_rubble_01a"}, {1,"Sandbags","prop_am_sandbag_01b"},
+    {2,"Plastic Barrel","prop_am_barrel_plastic_01a"}, {2,"Large Plastic Barrel","prop_am_barrel_plastic_02a"},
+    {3,"Plastic Crate","prop_am_crate_plastic_09a"}, {3,"Pallet Bags","prop_am_pallet_bag_02a"},
+    {4,"Membrane Roll","prop_am_membrane_roll_01a"}, {5,"Fruit Stall Prop","prop_am_stall_fruit_03e"}
+};
 struct Report {
     unsigned id = 0;
     std::string model, reason;
@@ -88,9 +102,10 @@ void inspectParts(Vehicle v, Report& out) {
     const bool fitted = found && vmods::parts(info, &parts);
     util::log("TRAILER CARGO #%u kit listed=%d slots=%zu fitted_read=%d parts=%zu",
               out.id, int(listed), slots.size(), int(fitted), parts.size());
-    for (auto slot : {0xD450D996u, 0x232D2B5Fu, 0x1C9DD6FEu, 0x5A6D7716u}) {
+    // F225A922 appeared during Dorado preset restoration. Observe only, never force-fit it.
+    for (auto slot : {0xD450D996u, 0x232D2B5Fu, 0x1C9DD6FEu, 0x5A6D7716u, 0xF225A922u}) {
         const auto value = vshop::readSlot(v, slot);
-        const auto name = vshop::slotName(slot);
+        const auto name = slot == 0xF225A922u ? std::string("Propset Cargo") : vshop::slotName(slot);
         const int offered = listed ? int(std::find(slots.begin(), slots.end(), slot) != slots.end()) : -1;
         const auto label = value < 0 ? i18n::tr("Unavailable") : !value ? i18n::tr("None") : vshop::partName(uint32_t(value));
         out.slots.emplace_back(name, label);
@@ -144,7 +159,7 @@ void inspectObject(const Target& t, Object obj, Vector3 lo, Vector3 hi, bool par
     }
     const auto key = game::modelOf(obj);
     const auto name = objectLabel(key);
-    out.objects.push_back({name, local, depth, key});
+    out.objects.push_back({name, local, depth, key, obj});
     const auto rotation = ENTITY::GET_ENTITY_ROTATION(obj, 2);
     util::log("TRAILER CARGO #%u %s model=%016llX name=%s depth=%d local=(%.2f,%.2f,%.2f) world_rot=(%.3f,%.3f,%.3f)",
               out.id, depth ? "attached" : "nearby", (unsigned long long)key, name.c_str(), depth,
@@ -338,16 +353,201 @@ void buildReport(ui::Menu& m) {
 std::string friendly(const Observation& item) {
     if (item.model == 0xD9C76F524F223BE7ull) return i18n::tr("Wrapped Bundle");
     if (item.model == 0xBCAD93BF2C8F80F4ull) return i18n::tr("Cylindrical Roll");
-    if (item.name == "prop_am_pallet_bag_02a") return i18n::tr("Pallet Bags");
-    if (item.name == "prop_am_haybale_stack_01a") return i18n::tr("Hay Bale Stack");
-    if (item.name == "prop_am_haybale_01a") return i18n::tr("Hay Bale");
-    if (item.name == "prop_am_barrel_plastic_01a") return i18n::tr("Plastic Barrel");
-    if (item.name == "prop_am_membrane_roll_01a") return i18n::tr("Membrane Roll");
+    for (const auto& c : catalog) if (item.name == c.model) return i18n::tr(c.label);
     return item.name;
+}
+
+bool currentObject(const Target& t, const Observation& item) {
+    if (!valid(t) || !item.depth || !game::exists(item.object) ||
+        game::modelOf(item.object) != item.model || !ENTITY::IS_ENTITY_AN_OBJECT(item.object) ||
+        carrierDepth(item.object, t.trailer) != item.depth) return false;
+    const auto p = ENTITY::GET_OFFSET_FROM_ENTITY_GIVEN_WORLD_COORDS(t.trailer, game::coords(item.object));
+    return finitePoint(p) && game::dist(p, item.offset) < .12f;
+}
+
+bool recognized(const Observation& item) {
+    for (const auto& c : catalog) if (item.model == util::modelKey(c.model)) return true;
+    return item.model == 0xBCAD93BF2C8F80F4ull || item.model == 0xD9C76F524F223BE7ull;
+}
+
+bool fits(uint64_t key) {
+    if (!game::modelValid(key)) return false;
+    Vector3 lo{}, hi{}, a{}, b{};
+    if (!spooner::cargoBounds(key, lo, hi)) return false;
+    if (adding) return true;
+    if (key == detail.model || !spooner::cargoBounds(detail.model, a, b)) return false;
+    // Preserve orientation and keep the new footprint inside the old object's envelope.
+    return hi.x-lo.x <= b.x-a.x+.04f && hi.y-lo.y <= b.y-a.y+.04f && hi.z-lo.z <= b.z-a.z+.25f;
+}
+
+struct Area { float left, right, rear, front; };
+
+bool plan(const Target& t, uint64_t key, int count, bool replace, std::vector<Vector3>& positions) {
+    Vector3 lo{}, hi{}, mn{}, mx{};
+    if (!vehicles::bodyBounds(t.trailer, lo, hi) || !spooner::cargoBounds(key, mn, mx)) return false;
+    const bool small = t.model == util::modelKey("trailersmall");
+    Area bed{lo.x+.24f, hi.x-.24f, lo.y+.35f, hi.y-.4f};
+    float floor = hi.z+.04f;
+    if (small) {
+        bed = {-.87f,.87f,-1.55f,.87f};
+        floor = -.15f;
+    } else if (t.model == util::modelKey("quadtrailer")) {
+        // Exclude the drawbar, mudguards and rear ramp. Calibrate deck height in Larp.
+        bed = {-.68f,.68f,-2.1f,.05f};
+        floor = .05f;
+    }
+    Report fresh;
+    fresh.id = generation;
+    fresh.model = modelLabel(t.model);
+    scanPage = ui::currentMenu();
+    scan(t, fresh);
+    if (!scanning(fresh.id, t) || !fresh.reason.empty() || fresh.partial || !fresh.parents) return false;
+    std::vector<Area> occupied;
+    for (const auto& o : fresh.objects) {
+        if (replace && trailers::inVisualLoad(o.object)) continue;
+        if (!game::exists(o.object) || game::modelOf(o.object) != o.model) continue;
+        Vector3 a{}, b{};
+        if (!spooner::cargoBounds(o.model, a, b)) return false;
+        Area r{1000,-1000,1000,-1000};
+        float top = -1000;
+        for (int i=0; i<8; ++i) {
+            const auto world = game::offset(o.object, i&1 ? b.x:a.x, i&2 ? b.y:a.y, i&4 ? b.z:a.z);
+            auto p = ENTITY::GET_OFFSET_FROM_ENTITY_GIVEN_WORLD_COORDS(t.trailer, world);
+            if (!finitePoint(p)) return false;
+            r.left = std::min(r.left,p.x); r.right = std::max(r.right,p.x);
+            r.rear = std::min(r.rear,p.y); r.front = std::max(r.front,p.y);
+            top = std::max(top,p.z);
+        }
+        if (top > floor+.02f) occupied.push_back(r);
+    }
+    const float w = mx.x-mn.x, length = mx.y-mn.y;
+    if (bed.right-bed.left < w || bed.front-bed.rear < length) return false;
+    // Centre first, then search both sides in trailer coordinates. Reserve each accepted footprint.
+    for (int i=0; i<=100 && int(positions.size())<count; ++i) {
+        const float y = (bed.front+bed.rear-length)*.5f + (i%2 ? 1.f:-1.f)*((i+1)/2)*.16f;
+        if (y < bed.rear || y+length > bed.front) continue;
+        for (int j=0; j<=24 && int(positions.size())<count; ++j) {
+            const float x = (bed.left+bed.right-w)*.5f + (j%2 ? 1.f:-1.f)*((j+1)/2)*.12f;
+            if (x < bed.left || x+w > bed.right) continue;
+            if (std::any_of(occupied.begin(), occupied.end(), [&](const Area& r) {
+                return x+w+.04f > r.left && x < r.right+.04f && y+length+.04f > r.rear && y < r.front+.04f;
+            })) continue;
+            positions.push_back(game::vec(x-mn.x,y-mn.y,floor-mn.z));
+            occupied.push_back({x,x+w,y,y+length});
+        }
+    }
+    util::log("TRAILER CARGO PLAN wanted=%d placed=%zu", count, positions.size());
+    return !positions.empty();
+}
+
+bool freePosition(const Target& t, uint64_t key, Vector3& pos) {
+    std::vector<Vector3> positions;
+    if (!plan(t, key, 1, false, positions)) return false;
+    pos = positions.front();
+    return true;
+}
+
+void chooseCargo(uint64_t key) {
+    const Target t = selected;
+    const Observation old = detail;
+    const bool add = adding;
+    const unsigned id = ++generation;
+    if (jobs::busy()) return util::notify("Wait for the current job to finish.");
+    auto ready = [=] {
+        return id == generation && t.hitched && trailers::canEditCargo(t.trailer) &&
+               valid(t) && (add || (recognized(old) && old.depth == 1 && currentObject(t, old)));
+    };
+    if (!ready() || !fits(key)) return util::notify("Stop and rescan the trailer.");
+    jobs::post("Loading trailer", [=] {
+        if (!ready()) return;
+        Vector3 pos{}, rot{};
+        if (add) {
+            if (!freePosition(t, key, pos)) return util::notify("No clear space found on this trailer.");
+        } else {
+            for (const auto& o : report.objects)
+                if (o.depth > 1 && game::exists(o.object) && ENTITY::GET_ENTITY_ATTACHED_TO(o.object) == old.object)
+                    return util::notify("This object carries another object.");
+            rot = spooner::cargoRotation(t.trailer, old.object);
+            Vector3 a{}, b{}, lo{}, hi{};
+            if (!spooner::cargoBounds(old.model, a, b) || !spooner::cargoBounds(key, lo, hi)) return;
+            // Align bottom centres even when the two models have different origins.
+            const auto base = game::offset(old.object, (a.x+b.x-lo.x-hi.x)*.5f, (a.y+b.y-lo.y-hi.y)*.5f, a.z-lo.z);
+            pos = ENTITY::GET_OFFSET_FROM_ENTITY_GIVEN_WORLD_COORDS(t.trailer, base);
+        }
+        if (!finitePoint(pos) || !finitePoint(rot) || !ready()) return;
+        Object obj{};
+        const bool made = game::createObject(key, game::offset(t.trailer, pos.x, pos.y, pos.z), &obj);
+        game::releaseModel(key);
+        if (!made || !game::exists(obj) || game::modelOf(obj) != key) return util::notify("Cargo model unavailable");
+        auto cancel = [&] {
+            trailers::discardCargo(obj, key);
+            util::log("TRAILER CARGO EDIT rollback model=%016llX", (unsigned long long)key);
+            util::notify("Cargo change cancelled. Rescan the trailer.");
+        };
+        if (!ready()) return cancel();
+        ENTITY::SET_ENTITY_AS_MISSION_ENTITY(obj, TRUE, TRUE);
+        ENTITY::SET_ENTITY_COLLISION(obj, FALSE, FALSE, FALSE);
+        ENTITY::ATTACH_ENTITY_TO_ENTITY(obj, t.trailer, 0, pos, rot, FALSE, FALSE, FALSE, FALSE, 2);
+        WAIT(0);
+        auto verified = [&] {
+            return game::exists(obj) && game::modelOf(obj) == key && ENTITY::IS_ENTITY_ATTACHED_TO_ENTITY(obj, t.trailer);
+        };
+        if (!ready() || !verified()) return cancel();
+        if (!add) {
+            Entity e = old.object;
+            if (!game::deleteEntity(e)) {
+                for (int i = 0; i < 30 && game::exists(old.object) && game::modelOf(old.object) == old.model; ++i) WAIT(0);
+                if (game::exists(old.object) && game::modelOf(old.object) == old.model) return cancel();
+            }
+        }
+        if (!verified()) return cancel();
+        if (trailers::attachedTrailer() == t.trailer) trailers::adoptCargo(add ? Object{} : old.object, obj, key);
+        else ENTITY::SET_ENTITY_AS_NO_LONGER_NEEDED(reinterpret_cast<Any>(&obj));
+        util::log("TRAILER CARGO EDIT action=%s model=%016llX local=(%.2f,%.2f,%.2f)",
+                  add ? "add" : "replace", (unsigned long long)key, pos.x, pos.y, pos.z);
+        if (id != generation) return;
+        if (!add) {
+            for (auto& o : report.objects)
+                if (o.object == old.object) o = {objectLabel(key), pos, 1, key, obj};
+            detail = {objectLabel(key), pos, 1, key, obj};
+        }
+        util::notify("Cargo updated. Rescan for current positions.");
+        if (ui::isOpen() && ui::currentMenu() == choicesPage) ui::pop();
+        if (ui::isOpen() && ui::currentMenu() == catalogPage) ui::pop();
+    });
+}
+
+void buildChoices(ui::Menu& m) {
+    int n = 0;
+    for (const auto& c : catalog) {
+        if (category >= 0 && c.group != category) continue;
+        const auto key = util::modelKey(c.model);
+        if (!fits(key)) continue;
+        ++n;
+        m.action(c.label, adding ? "Find space on this trailer." : "Replace only the selected object in place.",
+                 [key] { chooseCargo(key); });
+    }
+    if (!n) m.info("No compatible cargo", "Check the trailer, available space and model size.");
+}
+
+void buildCatalog(ui::Menu& m) {
+    for (int i = 0; i < int(std::size(categories)); ++i)
+        m.link(categories[i], choicesPage, "Show compatible cargo.", [i] { category = i; });
+    m.link("All Compatible Objects", choicesPage, "Show compatible cargo.", [] { category = -1; });
+    m.action("Random Compatible Object", "Choose one compatible object.", [] {
+        std::vector<uint64_t> options;
+        for (const auto& c : catalog) if (fits(util::modelKey(c.model))) options.push_back(util::modelKey(c.model));
+        if (options.empty()) return util::notify("No compatible cargo");
+        static std::mt19937 rng{GetTickCount()};
+        chooseCargo(options[std::uniform_int_distribution<size_t>(0, options.size() - 1)(rng)]);
+    });
 }
 
 void buildDetail(ui::Menu& m) {
     m.info("Object", "Recorded during the last scan.", [] { return friendly(detail); });
+    m.toggle("Highlight Object", &highlight, "Mark this object while viewing its cargo details.");
+    if (selected.hitched && detail.depth == 1 && recognized(detail) && currentObject(selected, detail))
+        m.link("Replace With", catalogPage, "Replace only the selected object in place.", [] { adding = false; });
     m.info("Model", detail.name, [] { return util::fmt("%016llX", (unsigned long long)detail.model); });
     m.info("Attachment", "Direct means attached to the trailer itself. Nested means attached through another object.",
            [] { return i18n::tr(detail.depth == 1 ? "Direct" : "Nested"); });
@@ -410,13 +610,44 @@ void buildNearby(ui::Menu& m, bool existing) {
 }
 }  // namespace
 
+bool placeLoad(Vehicle trailer, uint64_t key, int& count, std::vector<Vector3>& positions) {
+    ++generation;
+    if (!plan({trailer, game::modelOf(trailer), true}, key, count, true, positions)) return false;
+    count = int(positions.size());
+    return true;
+}
+
+void addLink(ui::Menu& m, Vehicle trailer) {
+    m.link("Add Cargo", catalogPage, "Find space on this trailer.", [trailer] {
+        ++generation;
+        selected = {trailer, game::modelOf(trailer), true};
+        adding = true;
+        detail = {};
+    });
+}
+
+void tick() {
+    if (!highlight || !ui::isOpen()) return;
+    const int page = ui::currentMenu();
+    if (page != detailPage && (adding || (page != catalogPage && page != choicesPage))) return;
+    if (!currentObject(selected, detail)) return;
+    Vector3 lo{}, hi{};
+    spooner::cargoBounds(detail.model, lo, hi);
+    float x, y;
+    if (!game::worldToScreen(game::offset(detail.object, (lo.x + hi.x) / 2, (lo.y + hi.y) / 2, hi.z + .1f), &x, &y)) return;
+    ui::rect(x - ui::PX(10), y - ui::PY(2), ui::PX(20), ui::PY(4), 0x00FFFFFFu);
+    ui::rect(x - ui::PX(2), y - ui::PY(10), ui::PX(4), ui::PY(20), 0x00FFFFFFu);
+}
+
 void build() {
     reportPage = ui::create("Cargo Report", "trailer_cargo_report");
     nearbyPage = ui::create("Inspect Nearby Trailer", "trailer_cargo_nearby");
     existingPage = ui::create("Existing Cargo", "trailer_existing_cargo");
     choosePage = ui::create("Choose Trailer", "trailer_existing_choose");
     detailPage = ui::create("Cargo Details", "trailer_cargo_detail");
-    for (const int page : {reportPage, nearbyPage, existingPage, choosePage, detailPage}) {
+    catalogPage = ui::create("Choose Cargo", "trailer_cargo_catalog");
+    choicesPage = ui::create("Compatible Cargo", "trailer_cargo_choices");
+    for (const int page : {reportPage, nearbyPage, existingPage, choosePage, detailPage, catalogPage, choicesPage}) {
         ui::get(page).remember = false;
         ui::get(page).noSearch = true;
     }
@@ -425,6 +656,8 @@ void build() {
     ui::get(choosePage).rebuild = [](ui::Menu& m) { buildNearby(m, true); };
     ui::get(existingPage).rebuild = buildExisting;
     ui::get(detailPage).rebuild = buildDetail;
+    ui::get(catalogPage).rebuild = buildCatalog;
+    ui::get(choicesPage).rebuild = buildChoices;
 }
 
 void existingLink(ui::Menu& m, Vehicle attached) {
