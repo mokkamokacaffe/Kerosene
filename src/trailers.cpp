@@ -1,6 +1,7 @@
 // Kerosene - Vehicle > Trailer Management. Only the first vehicle returned by the hitch query.
 // Never substitute the cab, a nearby vehicle or the last trailer when the query fails.
 #include "kerosene.h"
+#include "cargo_inspect.h"
 #include "vehicle_input.h"
 
 #include <algorithm>
@@ -818,6 +819,7 @@ void emptyBed() {
 }
 
 void unloadNow() {
+    cargoInspect::reset();
     syncProtection(false);
     emptyBed();
     // There is no next tick on unload. Let the game reclaim any owned props
@@ -883,7 +885,12 @@ bool supportsLoad() {
 }
 
 void buildCargo(ui::Menu& m) {
-    if (!ready(m)) return;
+    m.remember = false;
+    if (!live(session)) {
+        m.info("No trailer selected", "Inspect a nearby trailer without hitching it. Return to Trailer Management to change the selection.");
+        cargoInspect::addActions(m, {});
+        return;
+    }
     const unsigned id = session;
     if (contains(Catalog{}.slots, kCargo))
         m.link("Cargo Parts", parts, "Change or empty the game's Cargo slot.", [] { slot = kCargo; });
@@ -902,7 +909,7 @@ void buildCargo(ui::Menu& m) {
                         if (!cleanup.empty()) util::notify("Some cargo remains. Try Empty Bed again.");
                     });
     }
-    if (m.items.empty()) m.info("No cargo options", "No Cargo slot or supported visual load for this trailer.");
+    cargoInspect::addActions(m, target.trailer);
 }
 
 // Older presets can contain slots no longer offered for trailers.
@@ -1024,7 +1031,11 @@ void buildRoot(ui::Menu& m) {
         protectionRow(m);
         return;
     }
-    if (!ready(m)) { attachRow(m); return; }
+    if (!ready(m)) {
+        attachRow(m);
+        m.link("Cargo", cargo, "Inspect nearby trailers without changing their loads.").exp();
+        return;
+    }
     const unsigned id = session;
     const uint64_t key = game::modelOf(target.trailer);
     const std::string name = models::vehicleName(key);
@@ -1040,7 +1051,7 @@ void buildRoot(ui::Menu& m) {
             VEHICLE::SET_VEHICLE_FIXED(target.trailer);
         });
     m.link("Doors", doors, "Control individual trailer doors by slot.");
-    m.link("Cargo", cargo, "Manage supported cargo parts or add a visual load.").exp();
+    m.link("Cargo", cargo, "Inspect the load and manage supported cargo parts or visual loads.").exp();
     m.link("Design", design, "Customize this trailer and manage its saved configuration.");
 }
 
@@ -1202,6 +1213,7 @@ static void clearHitch() {
 }
 
 void reset() {
+    cargoInspect::reset();
     clearHitch();
     lastTow = lastSpawn = {};
     originals.clear();
@@ -1230,6 +1242,7 @@ int buildMenu() {
     parts = ui::create("Compatible Parts", "trailer_parts");
     doors = ui::create("Doors", "trailer_doors");
     cargo = ui::create("Cargo", "trailer_cargo");
+    cargoInspect::build();
     ui::get(root).rebuild = buildRoot;
     ui::get(selector).link("Spawn Trailer", spawnPage, "Place a trailer behind you without changing your tow vehicle.")
                      .link("Nearby Trailers", nearbyPage, "Choose a parked trailer by name and distance to attach it.");
@@ -1286,6 +1299,7 @@ static bool waitForHitch(double now) {
 }
 
 void tick(double now) {
+    cargoTrace::tick(now);
     if (release.pending && now - release.started > 2.0) cancelRelease();
     if (change.cab.valid()) {
         if (now < change.checkAt) return;

@@ -40,6 +40,12 @@ Use **Vehicle → Doors** to control individual panels and **Vehicle → Headlig
 
 ## Manage a trailer
 
+Open **Cargo → Inspect Cargo** while stopped for a snapshot of the hitched trailer. For a parked trailer within 50 m, use **Inspect Nearby Trailer** and choose its model and distance. This leaves the hitch and load alone.
+
+**Attached Objects** includes any accessories linked directly or through another object. **Nearby Objects** lists possible loads and can include scenery. An empty Cargo slot can coexist with visible objects. Compare two scans after moving the trailer a few metres and stopping again.
+
+**Trace Prop Sets** watches game script activity for up to 90 seconds. Start it before approaching a loaded trailer, inspect the trailer, then select **Stop Prop Trace** or let it expire. Search **ViceHook.log** for `TRAILER CARGO` and `TRAILER PROPSET`. A quiet trace can mean the game created the load earlier. These tools never remove or replace the game's props.
+
 Stop in the driver's seat with a free hitch. Open **Vehicle → Trailer Management → Select Trailer**. **Spawn Trailer** parks one road trailer behind you and leaves your tow vehicle in place. **Nearby Trailers** lets you pick a specific trailer by name and distance. Line up the hitch and select the trailer to attach it. Use **Rescan** if you moved.
 
 **Attach Trailer** on the main management page still picks an aligned, available trailer behind the cab. The same page updates when you reverse into a hitch. **Detach Trailer** checks that both vehicles are stopped. Release the controls and keep the page open until the result appears. For 90 seconds, the scan also checks the last trailer you towed or spawned with this vehicle.

@@ -1269,10 +1269,11 @@ std::string placementProbe(const std::string& model) {
 
 float baseHeight(const Entity& v) { return footprint(game::modelOf(v)).bottom; }
 
-void bodyBounds(const Vehicle& v, Vector3& lo, Vector3& hi) {
+bool bodyBounds(const Vehicle& v, Vector3& lo, Vector3& hi) {
     const Footprint f = footprint(game::modelOf(v));
     lo = f.lo;
     hi = f.hi;
+    return f.measured;
 }
 
 int buildSpawner() {

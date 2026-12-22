@@ -570,7 +570,7 @@ void spawnWith(uint64_t key, const std::string& label, const std::string& setup,
 uint32_t presetOf(const Vehicle& v);  // the preset Kerosene put on a vehicle (0: none it knows of)
 void spawnKey(uint64_t key, const std::string& label);  // Spawn by Hash (0.12.0): as the Spawner spawns (its rules)
 float baseHeight(const Entity& v);  // its origin's height above its wheels' base (the model's own size; 1 m when unknown)
-void bodyBounds(const Vehicle& v, Vector3& lo, Vector3& hi);  // cached model-space box, typical car on failure
+bool bodyBounds(const Vehicle& v, Vector3& lo, Vector3& hi);  // false when using a fallback box
 }  // namespace vehicles
 namespace peds {
 int buildMenu();      // Player > Model Changer (0.11.0; the Peds page before)

@@ -19,6 +19,28 @@ static bool stuck = false, reject = false, refuseFit = false;
 static uint64_t lastDoor = 0, repaired = 0, fixedTire = 0;
 static bool puncture = false, refuseStock = false;
 static uint64_t refuseDelete = 0, releasedProp = 0;
+static int poolReads = 0;
+static bool unavailable = false;
+static std::map<uint64_t, NativeWatcher> watchers;
+
+static int worldObjects(int kind, Entity* out, int cap) {
+    if (kind != VH_WORLD_OBJECTS && kind != VH_WORLD_VEHICLES) return -1;
+    if (kind == VH_WORLD_OBJECTS) ++poolReads;
+    if (unavailable) return -1;
+    int n = 0;
+    for (const auto& [id, e] : W) {
+        if (e.kind != (kind == VH_WORLD_OBJECTS ? 2 : 1) || e.deleted) continue;
+        if (out && n < cap) out[n] = Entity{id, 0xBEEF};
+        ++n;
+    }
+    return n;  // ViceHook returns the full count even if the output buffer was smaller.
+}
+
+static BOOL watchNative(uint64_t id, NativeWatcher fn) {
+    if (!fn || !nativeExists(id)) return FALSE;
+    watchers[id] = fn;
+    return TRUE;
+}
 
 bool native(const std::string& n) {
     const auto& c = g_cells;
@@ -72,8 +94,13 @@ bool native(const std::string& n) {
         else if (c.size() == 3) protectedTires[c[0]] = !c[2];
     } else if (n == "ATTACH_ENTITY_TO_ENTITY") {
         if (!reject) parent[c[0]] = c[2];
-    } else if (n == "IS_ENTITY_ATTACHED_TO_ENTITY") {
-        g_ret[0] = c[0] == attached ? direct && c[2] == g_playerVeh : parent[c[0]] == c[2];
+    } else if (n == "IS_ENTITY_AN_OBJECT") {
+        g_ret[0] = alive(c[0]) && W.at(c[0]).kind == 2;
+    } else if (n == "GET_ENTITY_ATTACHED_TO" || n == "IS_ENTITY_ATTACHED" || n == "IS_ENTITY_ATTACHED_TO_ENTITY") {
+        const auto it = parent.find(c[0]);
+        const uint64_t carrier = c[0] == attached && direct ? g_playerVeh : it != parent.end() ? it->second : 0;
+        if (n == "GET_ENTITY_ATTACHED_TO") retEnt(carrier);
+        else g_ret[0] = carrier && (n == "IS_ENTITY_ATTACHED" || carrier == c[2]);
     }
     else if (n == "_0xF8D9720AB9633C40" && refuseFit) return true;
     else return false;
@@ -126,6 +153,8 @@ static int run() {
         return std::vector<uint32_t>{};
     });
     simVhExports()["unloadHandlerRegister"] = reinterpret_cast<FARPROC>(&simUnloadRegister);
+    simVhExports()["worldGetAll"] = reinterpret_cast<FARPROC>(&worldObjects);
+    simVhExports()["nativeWatch"] = reinterpret_cast<FARPROC>(&watchNative);
     DllMain((HMODULE)0x5000, DLL_PROCESS_ATTACH, nullptr);
     frames(60);
     const char* layer = getenv("KEROSENE_SIM_LAYER");
@@ -490,6 +519,83 @@ static int run() {
     shot("trailer_cargo");
     CHECK(parent.size() == 2 && parent.begin()->second == bed && !W[parent.begin()->first].collision,
           "trailer: visual cargo attached without collision");
+    {
+        // A barrel rides on a bale. A loose bale at the same spot belongs to neither.
+        const uint64_t bale = firstProp();
+        const uint64_t barrel = newEnt(2, mkey("prop_am_barrel_plastic_01a"), 100, 195, 31, 0);
+        parent[barrel] = bale;
+        const Ent ambient = W.at(other);
+        W.at(other).y = 195;
+        W.at(other).z = 31;
+        const auto parents = parent;
+        const auto fitted = g_simFitted.at(bed);
+        const double scanTime = g_simTime;
+        CHECK(poolReads == 0 && watchers.empty(), "cargo: no background scan or watch before the user asks");
+        CHECK(press("Inspect Cargo"), "cargo: inspect the hitched trailer");
+        frames(30);
+        const int report = ui::currentMenu();
+        CHECK(poolReads && ui::testCurrentTitle() == "Cargo Report" &&
+              ui::testRowValue(report, "Attached Objects") == "3" &&
+              ui::testRowValue(report, "Nearby Objects") == "1",
+              "cargo: two direct objects and a nested barrel are separate from a loose bale");
+        const int reads = poolReads;
+        frames(60);
+        CHECK(reads == poolReads, "cargo: displaying the report does not repeat the object scan");
+        back();
+        unavailable = true;
+        CHECK(press("Inspect Cargo"), "cargo: request a report without the pool API");
+        frames(20);
+        CHECK(hasRow("Scan Unavailable") && hasRow("Trailer Model") && !hasRow("Attached Objects"),
+              "cargo: an unavailable pool never reports zero objects");
+        unavailable = false;
+        back();
+        const Ent beforeNearby = W.at(PLAYER);
+        W[PLAYER].x = 100; W[PLAYER].y = 200; W[PLAYER].z = 30;
+        CHECK(press("Inspect Nearby Trailer") && press("trailerbox"), "cargo: inspect a second trailer without hitching it");
+        frames(20);
+        CHECK(ui::testRowValue(report, "Trailer Model") == "trailerbox" && attached == bed &&
+              ui::testRowValue(report, "Attached Objects") == "0",
+              "cargo: inspecting a nearby trailer preserves the original hitch and isolates its objects");
+        back(); back();
+        W[PLAYER] = beforeNearby;
+        CHECK(press("Trace Prop Sets") && hasRow("Stop Prop Trace"), "cargo: start a passive trace");
+        constexpr uint64_t query = 0x9FD7FC1A31D53290ull;
+        const auto watch = watchers.find(query);
+        CHECK(watch != watchers.end(), "cargo: watches the game's vehicle prop set query");
+        if (watch != watchers.end()) {
+            const uint64_t args[] = {bed, 0xBEEF, 0};
+            const uint64_t result[] = {1234, 0xBEEF};
+            const auto beforeWatch = g_calls.size();
+            watch->second(query, args, 3, result);
+            CHECK(g_calls.size() == beforeWatch, "cargo: native callback makes no game calls");
+        }
+        frames(30);
+        CHECK(press("Stop Prop Trace") && hasRow("Trace Prop Sets"), "cargo: stop listening on request");
+        auto logged = [](const char* wanted) {
+            std::lock_guard<std::mutex> lock(g_logMutex);
+            return std::any_of(g_logs.begin(), g_logs.end(), [wanted](const std::string& line) {
+                return line.find(wanted) != std::string::npos;
+            });
+        };
+        CHECK(logged("TRAILER CARGO #1 begin source=hitch") && logged("TRAILER PROPSET scan=1 vehicle=1 ") &&
+              logged("TRAILER PROPSET run=1 GET vehicle=1 selector=0 ") && logged("END reason=manual get=1 "),
+              "cargo: scan and trace log a common vehicle alias and the exact selector");
+        CHECK(press("Trace Prop Sets") && hasRow("Stop Prop Trace"), "cargo: restart the trace");
+        g_simTime += 91.0;
+        frames(5);
+        CHECK(hasRow("Trace Prop Sets") && logged("TRAILER PROPSET run=2 END reason=timeout get=0 "),
+              "cargo: quiet trace stops at its deadline without reusing old samples");
+        CHECK(!countCalls("_GET_VEHICLE_PROP_SET", scanTime) && !countCalls("_GET_ENTITIES_FROM_PROP_SET", scanTime) &&
+              !countCalls("_ADD_PROP_SET_FOR_VEHICLE", scanTime) && !countCalls("_DELETE_PROP_SET", scanTime) &&
+              !countCalls("_REQUEST_PROP_SET_2", scanTime) && !countCalls("_HAS_PROP_SET_LOADED_2", scanTime),
+              "cargo: diagnostics never invoke unverified PROPSET natives");
+        CHECK(alive(other) && alive(barrel) && objects(0) == 3 && parent == parents && g_simFitted.at(bed) == fitted &&
+              !countCalls("ATTACH_ENTITY_TO_ENTITY", scanTime) && !countCalls("DETACH_ENTITY", scanTime) &&
+              !countCalls("DELETE_ENTITY", scanTime), "cargo: inspection leaves objects, attachments and parts unchanged");
+        W.at(other) = ambient;
+        parent.erase(barrel);
+        W.erase(barrel);
+    }
     selectRow("Visual Load", 12); tap(VK_RIGHT); frames(4);
     CHECK(apply() && objects(mkey("prop_am_rub_rubble_01a")) == 2 && objects(0) == 2, "trailer: replace, do not pile up");
     reject = true;
