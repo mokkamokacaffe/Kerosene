@@ -2903,16 +2903,36 @@ static HWND overlayWindow(double now) {
     return s_found = f.hwnd;
 }
 
-// Full-screen check (0.9.2). ViceHook draws the menu in its own see-through window ("ViceHookOverlay") laid over the
-// game window. Before the ViceHook build shipped with 0.10.0 it picked that window once at start and showed the menu
-// only while it was in front, so under larp's full screen (a borderless window) the menu could stay hidden; the new
-// build covers whichever game window is in front and logs it ("overlay: ..." lines). If the menu is open, the game is
-// in front, and the overlay still isn't showing, say why in the log (once per open): which window was in front,
-// whether it fills the screen, and which window the overlay covers.
+// ViceHook hides its window while drawing into the game's frames. It reads this option once, beside its DLL.
+// presentSeen reports a Present in the last two seconds. Only ViceHook knows if drawing into it succeeded.
+static bool overlayMayBeInFrame() {
+#ifdef _WIN32
+    using Seen = BOOL (*)();
+    static const Seen seen = []() -> Seen {
+        HMODULE hook = GetModuleHandleW(L"ViceHook.dll");
+        if (!hook) return nullptr;
+        std::wstring path(32768, L'\0');
+        const DWORD length = GetModuleFileNameW(hook, path.data(), DWORD(path.size()));
+        if (!length || length >= path.size()) return nullptr;
+        path.resize(length);
+        const size_t slash = path.find_last_of(L"\\/");
+        if (slash == std::wstring::npos) return nullptr;
+        path.resize(slash + 1);
+        path += L"ViceHook.ini";
+        if (!GetPrivateProfileIntW(L"overlay", L"in_frame", 0, path.c_str())) return nullptr;
+        return reinterpret_cast<Seen>(reinterpret_cast<void*>(GetProcAddress(hook, "presentSeen")));
+    }();
+    return seen && seen();
+#else
+    return false;
+#endif
+}
+
+// Report a missing or hidden overlay window once per open after two seconds in the foreground.
 static void overlayWatch(double now, bool open) {
     static double s_hiddenSince = 0;
-    static bool s_logged = false;
-    if (!open) { s_hiddenSince = 0; s_logged = false; return; }
+    static bool s_logged = false, s_frameNote = false;
+    if (!open) { s_hiddenSince = 0; s_logged = s_frameNote = false; return; }
     HWND fg = GetForegroundWindow();
     DWORD pid = 0;
     if (fg) GetWindowThreadProcessId(fg, &pid);
@@ -2923,6 +2943,14 @@ static void overlayWatch(double now, bool open) {
     if (f.hwnd && IsWindowVisible(f.hwnd)) { s_hiddenSince = 0; return; }
     if (!s_hiddenSince) s_hiddenSince = now;
     if (s_logged || now - s_hiddenSince < 2.0) return;
+    if (f.hwnd && overlayMayBeInFrame()) {
+        if (!s_frameNote)
+            util::log("menu open: in_frame enabled and recent frames seen. A hidden overlay window is expected "
+                      "during in-frame drawing. If the menu is missing, check ViceHook's frame: lines for fallback.");
+        s_frameNote = true;
+        s_hiddenSince = now;  // Recheck if frames stop while the menu stays open.
+        return;
+    }
     s_logged = true;
     RECT wr{}, mr{};
     GetWindowRect(fg, &wr);
