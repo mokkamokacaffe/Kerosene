@@ -10,6 +10,7 @@
 #include "drivetrain.h"
 #include "rail_native.h"
 #include "hit_watch.h"
+#include "flight.h"
 
 #include <map>
 
@@ -1096,6 +1097,7 @@ void unguard() {
 // ViceHook's unload handler (util::onPluginUnload): no car left indestructible (#275) or boosted (#320) by a reload. The
 // options themselves stay as they are: the reloaded Kerosene puts them back on the car you're in.
 void unloadNow() {
+    flight::release();
     unguard();
     performance.clear();
     for (auto v : g_parkedRail)
@@ -1437,6 +1439,7 @@ bool drivetrainSupported(uint64_t model) { return roadVehicle(model); }
 // car they were on (Daniel210191's pull request #320).
 void reset() {
     railPoses.clear();
+    flight::reset();
     g_god = false;
     g_autoRepair = false;
     unguard();
@@ -1452,6 +1455,7 @@ int buildOptions() {
     // drives (Performance), Vehicle Jump, keeping it in one piece, fuel and keys, the Speedometer. The pages split off
     // keep their rows' remembered values under vehicle_options.
     int id = ui::create("Vehicle", "vehicle_options");
+    const int flightMenu = flight::build();
     const int drivetrain = drive::buildMenu();
     const int engineM = vengine::build();
     const int seatsM = vseats::build();
@@ -1517,6 +1521,7 @@ int buildOptions() {
         .link("Windows", windowsM, "Roll individual windows or all four up and down.")
         .link("Trailer Management", trailerMenu, "Manage a trailer and its cargo.", trailers::selectHitch)
         .link("Trains & Railway", railwayM, "Drive trains, manage carriages and board the metro.")
+        .link("Flight", flightMenu, "Adjust the flight ceiling and high-altitude lift.").exp()
         .link("Mod Shop", shop, "Every slot and part the game lists for the vehicle you're in: engine, brakes, body "
               "kit, rims, liveries, lights... Full Upgrade, Random Look and Back to Stock too.")
         .markNew("0.11.1")
@@ -1639,6 +1644,7 @@ void tick(double now) {
     vnokey::tick(now);
     vfuel::tick(now);
     vautodrive::tick(now);
+    flight::updatePilot(now);
     vcustom::tick(now);
     vshop::tick(now);
     // A vehicle that sinks through the ground in its first second is put back where it was made, once.
