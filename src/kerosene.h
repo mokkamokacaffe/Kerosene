@@ -762,6 +762,7 @@ namespace missionev { void addItems(int missionMenu); const char* off(); bool he
 // Mission > Mission Picker: a story mission again, through the pause menu's Progress page (missionpick.cpp, 0.15.6, EXP)
 namespace missionpick {
 void addItems(int missionMenu);
+void addDirectorMenu(int creator);
 bool inPause();  // UI fiber, once a frame: the game is paused and a pick waits. Then only the menu and tick run
 void tick(double now, bool drew = false);  // drew: something of Kerosene's is on screen in the pause
 bool paused();   // what inPause said in this frame

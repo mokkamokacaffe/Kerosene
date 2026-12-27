@@ -149,6 +149,8 @@ or `INSTALL.txt` in the zip ([release/INSTALL.txt](release/INSTALL.txt); larp an
 - **World:** time and every weather, Match PC Clock, Faster Clock and Random Weather (EXP), falling snow (EXP), Fix Game Weather, No Restricted Areas (EXP), Clear Area, Reveal
   Map, Open Nearest Vault, traffic and ped density, riots, gravity
 - **Mission:** Auto-Skip When You Fail, Skip Cutscenes, Pause Mission Timers (EXP), Force Mission Fail (EXP)
+- On this branch, the experimental [Director Mode mission picker](docs/MISSION-REPLAY.md) checks for a ViceHook
+  backup before requesting a replay through Progress > Missions.
 - **Director tools:** screenshots, freecam, Ghost Observer, Clean Recording Mode, slow motion, speedometer, ESP and minimap blips,
   1,424 animations, NPC Inspector
 - **Spooner:** place, drag, rotate, freeze and attach objects, vehicles and peds from a free camera, with a searchable

@@ -4488,6 +4488,43 @@ static int driveRun() {
     return g_fail ? 1 : 0;
 }
 
+// ViceHook's save API, entirely in memory. The result belongs to the last job, so even a success string is stale
+// while BUSY. By default the job finishes immediately with an unchanged save.
+namespace simCopies {
+const char* same = "nothing is new since the last copy";
+const char* made = "a new copy is made";
+std::string row(std::string id, const char* save = "SARC0015") {
+    return "{\"id\":\"" + id + "\",\"before\":false,\"time\":\"" + id +
+           "\",\"runner\":\"larp.exe\",\"bytes\":8192,\"saves\":[\"" + save + "\"]}\n";
+}
+struct Job {
+    int state = VH_SAVES_IDLE, autosave = 0, calls = 0;
+    bool accept = true, wait = false;
+    std::string folder = "C:\\larp\\data\\7952987A\\saves", queued, result = same;
+    std::string copies = row("20260102-123456");
+} job;
+int writeText(char* out, int cap, const std::string& s) {
+    if (out && cap > 0) snprintf(out, size_t(cap), "%s", s.c_str());
+    return int(s.size());
+}
+int info(char* out, int cap) { return writeText(out, cap, job.folder + "\n" + job.queued + "\n" + job.result + "\n"); }
+int list(char* out, int cap) { return writeText(out, cap, job.copies); }
+int backUp() {
+    ++job.calls;
+    if (!job.accept) return 0;
+    if (job.wait) job.state = VH_SAVES_BUSY;
+    return 1;
+}
+void install() {
+    auto& api = simVhExports();
+    api["savesBackup"] = reinterpret_cast<FARPROC>(&backUp);
+    api["savesList"] = reinterpret_cast<FARPROC>(&list);
+    api["savesInfo"] = reinterpret_cast<FARPROC>(&info);
+    api["savesState"] = reinterpret_cast<FARPROC>(+[] { return job.state; });
+    api["autosaveRunning"] = reinterpret_cast<FARPROC>(+[] { return job.autosave; });
+}
+}  // namespace simCopies
+
 // Phase 3, the Mission Picker (missionpick.cpp): it asks first, opens Progress > Missions at the mission, and sends the
 // mission once that page listens, not before and not later. That page is there only in a pause, and then the game stops the
 // script Kerosene is in, unless it said that it runs on.
@@ -4497,6 +4534,7 @@ static int missionPickRun() {
     Ent pl; pl.model = PLAYER_KEY; pl.x = 100; pl.y = 200; pl.z = 30; W[PLAYER] = pl;
     g_pedOk.insert(PLAYER_KEY);
     printf("== 0.15.6 Mission Picker\n");
+    simCopies::install();
     simVhExports()["unloadHandlerRegister"] = reinterpret_cast<FARPROC>(&simUnloadRegister);
     std::ofstream(g_root + "mods/Kerosene/settings.ini") << "keybind.1=G|none|0|0|mission_picker_1|Prologue|Chapter 1\n";
     DllMain((HMODULE)0x5000, DLL_PROCESS_ATTACH, nullptr);
@@ -4633,6 +4671,209 @@ static int missionPickRun() {
     missionev::simOn = false; missionev::simProgress = false;
     CHECK(choose("Chapter 1", "Gone Fishing") && press("Yes, Start It") && notedSince("needs game build 1.0.2.1", n0) && sent() == 3,
           "another game build: it says so");
+    for (auto& [name, pe] : g_argMismatch) CHECK(false, "%s: pushed %d, expected %d", name.c_str(), pe.first, pe.second);
+    printf("\n%d passed, %d failed\n", g_pass, g_fail);
+    return g_fail ? 1 : 0;
+}
+
+// Phase 4: the same picker through both menus. Watch for both opening Progress and submitting a mission.
+namespace vhx { void start(); }
+namespace ui { int selected(); bool runRow(int menu, int index); }
+static int directorPickRun() {
+    using namespace simCopies;
+    printf("== Director Mode: select a story mission with a pre-replay copy\n");
+    Ent pl; pl.model = PLAYER_KEY; W[PLAYER] = pl;
+    g_pedOk.insert(PLAYER_KEY);
+    install();
+    simVhExports().erase("savesBackup");
+    DllMain((HMODULE)0x5000, DLL_PROCESS_ATTACH, nullptr);
+    frames(60);
+    missionev::simOn = true;
+    const char* page = "_0xFA1DBFBD03C82A74";
+    auto home = [] {
+        ui::open(); frames(5);
+        for (int i = 0; i < 12 && ui::testCurrentTitle() != "Main Menu"; ++i) { ui::pop(); frames(2); }
+    };
+    auto picker = [&] { home(); return open("Mission") && open("Mission Picker"); };
+    auto start = [&] { return picker() && open("Chapter 1") && open("Gear Up (2)") && open("Yes, Start It"); };
+    auto quiet = [&] { return countCalls(page) == 0 && missionev::simSent.empty() && g_simCanBePaused; };
+    CHECK(start() && !job.calls && quiet(), "no backup API: no replay");
+    install(); vhx::start();
+    for (int state : {VH_SAVES_OFF, VH_SAVES_BUSY, VH_SAVES_PENDING, VH_SAVES_FINISHING, VH_SAVES_ASKING}) {
+        job.state = state;
+        CHECK(start() && !job.calls && quiet(), "save state %d blocks replay before asking for a backup", state);
+    }
+    job.state = VH_SAVES_IDLE;
+    for (int running : {-1, 1}) {
+        job.autosave = running;
+        CHECK(start() && !job.calls && quiet(), "autosave state %d blocks replay", running);
+    }
+    job.autosave = 0;
+    job.accept = false;
+    CHECK(start() && job.calls == 1 && quiet(), "ViceHook refused the job: ignore the previous success");
+
+    auto begin = [&] {
+        job = Job{};
+        job.wait = true;
+        CHECK(start() && job.calls == 1 && quiet(), "a copy is pending, no page or dispatch");
+    };
+    auto late = [&] {
+        job.state = VH_SAVES_IDLE;
+        frames(60);
+        return job.calls == 1 && quiet();
+    };
+    begin();
+    tap(VK_RETURN); frames(40);
+    CHECK(job.calls == 1 && quiet(), "double press while busy does not start a second copy");
+    job.result = "no copy made, ViceHook.log says why";
+    CHECK(late(), "a completed job can still be a failure");
+    begin(); job.folder += "-other";
+    CHECK(late(), "the backup folder changed");
+    begin(); job.queued = "20260102-123456";
+    CHECK(late(), "a restore appeared during the copy");
+    begin(); job.result = made; job.copies += row("20260102-130001") + row("20260102-130002");
+    CHECK(late(), "two new IDs cannot be attributed to this request");
+    begin(); job.result = made; job.copies += row("20260102-130001", "SettingsProfileSettings");
+    CHECK(late(), "a settings-only copy cannot protect a story");
+    begin(); job.copies = "{broken\n";
+    CHECK(late(), "malformed backup metadata");
+    begin(); job.copies = std::string(65536, ' ');
+    CHECK(late(), "a truncated backup list fails closed");
+    begin(); job.copies.clear();
+    CHECK(late(), "an empty list after a reported success");
+    begin(); job.result = made;
+    CHECK(late(), "no new ID after a reported new copy");
+    begin(); job.autosave = 1;
+    CHECK(late(), "autosave started during backup");
+    begin(); job.state = VH_SAVES_PENDING; frames(60);
+    CHECK(late(), "restore queued during backup, even if cancelled later");
+    begin(); ui::close(); frames(2);
+    CHECK(late(), "closing the menu during backup cancels the request");
+    begin(); job.result = "unexpected success text";
+    CHECK(late(), "unknown ViceHook result");
+    begin();
+    CHECK(open("Stop") && late(), "Stop forgets the selection while ViceHook finishes");
+    begin(); tap(VK_BACK); frames(2);
+    CHECK(late(), "Back during the backup forgets the selection");
+    begin(); world::reset();
+    CHECK(late(), "Turn Everything Off while the backup is pending");
+    begin(); frames(31 * 60);
+    CHECK(late(), "a timed-out job cannot open the page later");
+
+    home();
+    job = Job{};
+    job.wait = true;
+    job.copies.clear();
+    CHECK(open("Creator & Freecam") && open("Director Mode") && open("Story Missions") && open("Find Mission"),
+          "Director Mode opens the shared mission search");
+    type("gear"); tap(VK_RETURN); frames(5);
+    const char* variant = "Chapter 1 / Gear Up (2)";
+    CHECK(ui::testCurrentTitle() == "Mission Results" && open(variant) && !job.calls && quiet(),
+          "search keeps the chapter and variant, visiting the confirmation never backs up");
+    CHECK(open("Yes, Start It") && job.calls == 1 && quiet(), "the first backup can start with an empty history");
+    job.result = made;
+    job.copies = row("20260102-130001");
+    job.state = VH_SAVES_IDLE;
+    frames(60);
+    CHECK(countCalls(page) == 1 && missionev::simSent.empty(), "only the finished backup permits opening Progress");
+    missionev::simProgress = true; frames(120);
+    missionev::simProgress = false;
+    CHECK(missionev::simSent.size() == 3 && missionev::simSent.back() == joaat("FT_AMUCO_FIRST_INTERACTION"),
+          "one request with the selected variant ID");
+    CHECK(picker() && open("Recent Picks") && open(variant) && job.calls == 1,
+          "Recent Picks requires a fresh confirmation");
+    job.wait = false;
+    job.result = same;
+    CHECK(open("Yes, Start It") && job.calls == 2 && countCalls(page) == 2, "unchanged save reuses a listed backup");
+    missionev::simProgress = true; frames(120);
+    CHECK(missionev::simSent.size() == 6 && missionev::simSent.back() == joaat("FT_AMUCO_FIRST_INTERACTION"),
+          "a recent pick retains its original ID");
+
+    missionev::simProgress = false;
+    auto checkBeforeSend = [&](const char* reason, auto change) {
+        job = Job{};
+        const auto pages = countCalls(page);
+        CHECK(start() && countCalls(page) == pages + 1, "a fresh copy check before testing %s", reason);
+        change();
+        missionev::simProgress = true; frames(120);
+        missionev::simProgress = false;
+        CHECK(missionev::simSent.size() == 6, "no delayed dispatch after %s", reason);
+    };
+    checkBeforeSend("backup rotation", [] { job.copies = row("20260102-145000"); });
+    checkBeforeSend("a pending restore", [] { job.state = VH_SAVES_PENDING; });
+    checkBeforeSend("a changed save folder", [] { job.folder += "-new"; });
+    checkBeforeSend("a new autosave", [] { job.autosave = 1; });
+
+    job = Job{};
+    job.copies = row("20991231-235959");
+    const auto pages = countCalls(page);
+    CHECK(start() && countCalls(page) == pages, "no guessing the reused ID when the clock went backwards");
+    job = Job{};
+    job.copies += "{\"id\":\"before-20260103-123456\",\"before\":true}\n";
+    CHECK(start() && countCalls(page) == pages + 1, "ignore pre-restore backups when identifying an unchanged copy");
+    missionev::simProgress = true; frames(90);
+    CHECK(missionev::simSent.size() == 9 && missionev::simSent.back() == joaat("FT_AMUCO_FIRST_INTERACTION"),
+          "only the ordinary copy permits the requested replay");
+    missionev::simProgress = false;
+    CHECK(picker() && open("Recent Picks") && ui::testRowLabels().size() == 1, "repeat requests share one recent entry");
+    CHECK(picker() && open("Find Mission"), "search by ID");
+    type("amuco"); tap(VK_RETURN); frames(5);
+    CHECK(ui::testCurrentTitle() == "Mission Results" && open(variant) && job.calls == 1,
+          "case-insensitive ID search finds the exact variant without launching it");
+
+    // Exercise both Settings actions. For a pending copy, run the action like a key binding:
+    // leaving the confirmation page to visit Settings would itself cancel the pick.
+    for (bool reset : {false, true}) {
+        const char* action = reset ? "Reset Settings to Defaults" : "Turn Everything Off";
+        auto settings = [&] { home(); return open("Settings") && (!reset || open("Reset Kerosene")); };
+        const bool found = settings() && selectRow(action, 40);
+        CHECK(found, "found %s", action);
+        if (!found) continue;
+        const int menu = ui::currentMenu(), index = ui::selected();
+        const char* done = reset ? "back to their defaults" : "All Kerosene effects off";
+        const auto sent = missionev::simSent.size();
+        const auto before = countCalls(page);
+        job = Job{};
+        job.wait = true;
+        CHECK(start() && job.state == VH_SAVES_BUSY && job.calls == 1 && countCalls(page) == before,
+              "a pending backup before %s", action);
+        const auto notes = g_notes.size();
+        CHECK(ui::runRow(menu, index) && (!reset || ui::runRow(menu, index)) && notedSince(done, notes),
+              "%s during backup", action);
+        job.state = VH_SAVES_IDLE;
+        missionev::simProgress = true; frames(90); missionev::simProgress = false;
+        CHECK(job.calls == 1 && countCalls(page) == before && missionev::simSent.size() == sent && g_simCanBePaused,
+              "%s: late backup completion can neither open Progress nor send a pick", action);
+
+        for (bool paused : {false, true}) {
+            job = Job{};
+            const auto pagesBefore = countCalls(page);
+            CHECK(start() && countCalls(page) == pagesBefore + 1 && !g_simCanBePaused,
+                  "%s: waiting for Progress", action);
+            g_simPauseMenu = paused; frames(5);
+            const auto n = g_notes.size();
+            CHECK(settings() && open(action) && (!reset || open(action)) && notedSince(done, n),
+                  "%s while waiting for Progress (paused=%d)", action, paused);
+            missionev::simProgress = true; frames(60 * 12);
+            CHECK(ui::isOpen() && g_simCanBePaused == !paused &&
+                      selectRow(reset ? "Reset Characters to Original" : "Reset Kerosene", 10),
+                  "%s: menu still responds (paused=%d)", action, paused);
+            if (paused) {
+                const auto firstNote = g_notes.size();
+                const int playerCalls = countCalls("PLAYER_PED_ID");
+                CHECK(start() && notedSince("Resume the game", firstNote),
+                      "%s: a second pick over the pause asks the player to resume first", action);
+                CHECK(job.calls == 1 && countCalls("PLAYER_PED_ID") == playerCalls && countCalls(page) == pagesBefore + 1 &&
+                          missionev::simSent.size() == sent,
+                      "%s: no backup, player query or second handoff while paused", action);
+            }
+            tap(VK_F7); frames(60);
+            CHECK(!ui::isOpen() && g_simCanBePaused, "%s: closing the menu lets the script pause", action);
+            g_simPauseMenu = false; frames(90); missionev::simProgress = false;
+            CHECK(job.calls == 1 && countCalls(page) == pagesBefore + 1 && missionev::simSent.size() == sent,
+                  "%s: no late replay when Progress starts listening or gameplay resumes (paused=%d)", action, paused);
+        }
+    }
     for (auto& [name, pe] : g_argMismatch) CHECK(false, "%s: pushed %d, expected %d", name.c_str(), pe.first, pe.second);
     printf("\n%d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
@@ -7795,7 +8036,10 @@ int main() {
     if (getenv("KEROSENE_SIM_HUD")) return hudRun();
     if (getenv("KEROSENE_SIM_THEME")) return themeRun();
     if (getenv("KEROSENE_SIM_INPUT")) return inputRun();
-    if (const char* m = getenv("KEROSENE_SIM_MISSION")) return atoi(m) == 3 ? missionPickRun() : missionRun(atoi(m));
+    if (const char* m = getenv("KEROSENE_SIM_MISSION")) {
+        if (atoi(m) == 4) return directorPickRun();
+        return atoi(m) == 3 ? missionPickRun() : missionRun(atoi(m));
+    }
     if (getenv("KEROSENE_SIM_EVENTS")) return eventsRun();
     if (getenv("KEROSENE_SIM_APITEST")) return apitestRun();
     if (getenv("KEROSENE_SIM_MTIMERS")) return mtimersRun();

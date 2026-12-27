@@ -124,8 +124,9 @@ int main() {
     for (const Known& k : g_known) sounds += !k.name.compare(0, 5, "audio");
 
     // All there and working
-    dll(0x001F00), start();
-    check(vhx::readyCount() == features, "0.31.0: everything ready");
+    constexpr uint32_t current = 0x002601;  // 0.38.1
+    dll(current), start();
+    check(vhx::readyCount() == features, "0.38.1: everything ready");
     check(vhx::calls().vehiclePlateSet && vhx::calls().captureScreen, "the pointers are there");
     check(g_lookups == int(g_known.size()) + 2 && g_asked == int(g_known.size()) - sounds, "each call looked up once and asked once");
     check(!vhx::viseBridge(), "the real ViceHook, with vise_core.dll beside it: not VISE's");
@@ -133,9 +134,9 @@ int main() {
     check(vhx::viseBridge() && vhx::readyCount() == features, "VISE's own ViceHook.dll is known by its export");
     g_dllThere = false, start();
     check(!vhx::viseBridge(), "no ViceHook.dll: not VISE's");
-    g_vise = false, dll(0x001F00), start();
+    g_vise = false, dll(current), start();
     check(sounds == 6 && g_soundAsks == 0, "but not the sound calls: asking would start Windows' sound");
-    check(oneGoodLine() && g_logs[0] == util::fmt("vicehook: ViceHook 0.31.0, %d of %d calls found, every feature is ready", calls, calls), "one short log line");
+    check(oneGoodLine() && g_logs[0] == util::fmt("vicehook: ViceHook 0.38.1, %d of %d calls found, every feature is ready", calls, calls), "one short log line");
     check(vhx::why(Feature::Plates).empty(), "no reason");
     check(!strcmp(vhx::name(Feature::Plates), "License plates") && vhx::needs(Feature::Plates) == 0x001500, "name and needs");
     check(vhx::needs(Feature::Prompts) == 0x001000 && vhx::needs(Feature::WornPieces) == 0x001C00 && vhx::needs(Feature::WornEquip) == 0x001D00, "needs is the newest of its calls");
@@ -144,7 +145,7 @@ int main() {
     // Sure of a yes: not for sound, what needs vicerpf, or without getHookFeature
     using F = Feature;
     const std::set<F> unsure = {F::WorldSounds, F::Catalogs, F::Thumbnails, F::Textures, F::Alerts};
-    for (int f = 0; f < features; ++f) check(vhx::sure(F(f)) == !unsure.count(F(f)), "0.31.0: sure or not about " + g_features[f]);
+    for (int f = 0; f < features; ++f) check(vhx::sure(F(f)) == !unsure.count(F(f)), "0.38.1: sure or not about " + g_features[f]);
     dll(0x000B00), start();
     check(vhx::ready(F::GiveWeapons) && !vhx::sure(F::GiveWeapons) && !vhx::sure(F::MapMarkers), "0.11.0, no getHookFeature: ready, not sure");
     dll(0x001000), start();
@@ -154,14 +155,30 @@ int main() {
     dll(0x001F00), g_zero = {"catalogGet"}, start();
     check(vhx::state(F::Catalogs) == State::NotThisGame && vhx::sure(F::Plates), "a no about the game lists is still a no");
 
+    // Replay needs all four save calls and the older autosave check.
+    for (const char* name : {"savesState", "savesInfo", "savesList", "savesBackup", "autosaveRunning"}) {
+        dll(current), g_stripped = {name}, start();
+        check(vhx::state(F::ReplayBackups) == State::OldViceHook && vhx::why(F::ReplayBackups) == kPart &&
+              vhx::readyCount() == features - 1 && oneGoodLine() && endsWith(g_logs[0], name),
+              std::string("missing only ") + name + " disables replay alone");
+    }
+    dll(current), g_zero = {"autosaveRunning"}, start();
+    check(vhx::state(F::ReplayBackups) == State::NotThisGame && vhx::why(F::ReplayBackups) == kGame &&
+          vhx::readyCount() == features - 1, "an unsupported autosave check disables replay alone");
+
     // Older ones
-    onVersion(0x001F00, {F::Alerts, F::Ammo, F::WheelItems, F::NewItems, F::SirenTraffic, F::WornEquip}, {});
+    onVersion(0x002000, {F::ReplayBackups}, {});
+    check(vhx::readyCount() == features && vhx::needs(F::ReplayBackups) == 0x002000, "0.32.0: first with replay backups");
+    onVersion(0x001F00, {F::Alerts, F::Ammo, F::WheelItems, F::NewItems, F::SirenTraffic, F::WornEquip}, {F::ReplayBackups});
+    check(vhx::readyCount() == features - 1 && vhx::calls().autosaveRunning &&
+          endsWith(g_logs[0], "missing (get ViceHook 0.32.0 or newer): savesState, savesInfo, savesList, savesBackup"),
+          "0.31.0: only replay backups are off");
     onVersion(0x001D02, {F::Alerts, F::Ammo, F::WheelItems, F::NewItems, F::SirenTraffic, F::WornEquip}, {});
     onVersion(0x001B00, {F::Handling, F::Plates, F::Radio, F::Textures, F::PhoneScreens, F::Gradients},
               {F::Alerts, F::Ammo, F::WeaponStats, F::WheelItems, F::NewItems, F::SirenTraffic, F::WornPieces, F::Bodies, F::BoneMove});
     check(vhx::why(F::Alerts) == "Needs ViceHook 0.29.0 or newer. You have 0.27.0: close the game and run install.bat from the newest Kerosene zip.", "0.27.0: the sentence, word for word");
     check(vhx::why(F::Bodies) == "Needs ViceHook 0.28.1 or newer. You have 0.27.0: close the game and run install.bat from the newest Kerosene zip.", "0.27.0: another feature, its own version");
-    check(has(g_logs[0], "missing (get ViceHook 0.29.0 or newer): vehicleSirenTraffic, alertOpen") && !has(g_logs[0], "more"), "0.27.0: the log names them all");
+    check(has(g_logs[0], "missing (get ViceHook 0.32.0 or newer): vehicleSirenTraffic, alertOpen") && !has(g_logs[0], "more"), "0.27.0: the log names them all");
     onVersion(0x001400, {F::BoneTurn, F::GameValues, F::PictureValues, F::Shops, F::ItemCounts, F::ImageParts, F::PhoneApps}, {F::Plates, F::Handling, F::EntityOwners, F::Gradients, F::PhoneScreens, F::Catalogs});
     onVersion(0x000F00, {F::MapMarkers, F::MapMarkerLooks, F::Objectives, F::Hints, F::Subtitles, F::Notices, F::WorldList, F::PicturePresets, F::Money, F::OtherMenus, F::Items, F::PhoneApps},
               {F::Prompts, F::WorldSounds, F::ItemCounts, F::PhoneScreens});
@@ -172,7 +189,7 @@ int main() {
     check(vhx::readyCount() == 0 && !vhx::calls().giveWeapon, "0.3.0: all off");
 
     // One call can't work here
-    dll(0x001D02), g_zero = {"vehiclePlateSet"}, start();
+    dll(current), g_zero = {"vehiclePlateSet"}, start();
     check(vhx::state(F::Plates) == State::NotThisGame && vhx::why(F::Plates) == kGame, "a 0: can't work in this game, at once");
     check(vhx::readyCount() == features - 1, "the others are ready");
     check(oneGoodLine() && endsWith(g_logs[0], "; can't work in this game version: vehiclePlateSet") && !has(g_logs[0], "missing"), "the log names it");
@@ -181,7 +198,7 @@ int main() {
     // Missing beats 0
     dll(0x000F00), g_zero = {"hudPrompt"}, start();
     check(vhx::state(F::Prompts) == State::OldViceHook && vhx::why(F::Prompts) == sentence("0.16.0", "0.15.0"), "missing beats 0");
-    check(oneGoodLine() && has(g_logs[0], "missing (get ViceHook 0.29.0 or newer)") && has(g_logs[0], "can't work in this game version: hudPrompt"), "the log has both");
+    check(oneGoodLine() && has(g_logs[0], "missing (get ViceHook 0.32.0 or newer)") && has(g_logs[0], "can't work in this game version: hudPrompt"), "the log has both");
 
     // No ViceHook.dll
     dll(0x001D02), g_dllThere = false, start();
@@ -189,7 +206,7 @@ int main() {
     check(vhx::why(F::GiveWeapons) == kPart && oneGoodLine() && has(g_logs[0], "wasn't found"), "and it says so");
 
     // New enough by its number, but a call isn't there
-    dll(0x001D02), g_stripped = {"alertPoll"}, start();
+    dll(current), g_stripped = {"alertPoll"}, start();
     check(vhx::state(F::Alerts) == State::OldViceHook && vhx::why(F::Alerts) == kPart && vhx::readyCount() == features - 1, "a call gone from a new ViceHook.dll: its own sentence");
     check(oneGoodLine() && endsWith(g_logs[0], "missing, though this version should have them: alertPoll"), "and in the log");
     check(has(vhx::report(), "Game pop-ups: this ViceHook.dll should have it, but doesn't; missing alertPoll\n"), "and in the report");

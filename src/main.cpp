@@ -107,6 +107,7 @@ void buildMenus() {
     const int sandboxM = sandbox::buildMenu();
     const int mission = world::buildMission();
     mtimers::addItems(mission);                   // 0.15.5: Pause Mission Timers, the page's last rows
+    missionpick::addDirectorMenu(creator);
     const int addonsM = addons::buildMenu();
     const int workshopM = workshop::buildMenu();  // 0.13.5
     hud::buildMenu();                             // 0.13.5: Settings > HUD Widgets (linked by settingsm)

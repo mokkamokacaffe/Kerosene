@@ -481,8 +481,8 @@ for m in HUD=1 HUD=2 INPUT=1 EVENTS=1 SERVICES=1 APITEST=1; do
   env KEROSENE_SIM_ROOT="$PWD/run_api13/" KEROSENE_SIM_$m ./sim
 done
 rm -rf run_api13
-# The Mission page: the pause menu's choices sent to the mission, Skip Dialogue Line and the Mission Picker (0.15.6).
-for m in 1 2 3; do
+# The Mission page, Mission Picker and Director Mode's backup and replay checks.
+for m in 1 2 3 4; do
   rm -rf run_mission && mkdir -p run_mission/mods/Kerosene && cp -r ../../data/* run_mission/mods/Kerosene/
   KEROSENE_SIM_ROOT="$PWD/run_mission/" KEROSENE_SIM_MISSION=$m ./sim
 done
