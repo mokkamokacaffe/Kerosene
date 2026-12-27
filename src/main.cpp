@@ -105,6 +105,7 @@ void buildMenus() {
     const int spoonerM = spooner::buildMenu();
     const int sandboxM = sandbox::buildMenu();
     const int mission = world::buildMission();
+    missionpick::addDirectorMenu(creator);
     const int addonsM = addons::buildMenu();
     const int workshopM = workshop::buildMenu();  // 0.13.5
     hud::buildMenu();                             // 0.13.5: Settings > HUD Widgets (linked by settingsm)

@@ -191,6 +191,36 @@ Mission Picker (MIT) - menyoo-dx12 4.3.1, Copyright (c) 2026 joeplenty (config/n
   The list of 145 story missions (src/missions_catalog.inc: chapter, name and id) and the way a mission is started again
   through the pause menu's Progress page (0.15.1) are from there. Kerosene's code (src/missionpick.cpp) is its own.
 
+  Mission event dispatch and the original Mission Picker by maqrashi, Kerosene PRs #528 and #535.
+  https://github.com/ACDevkit/Kerosene/pull/528
+  https://github.com/ACDevkit/Kerosene/pull/535
+  The Director Mode picker extends this work under Kerosene's MIT licence.
+  Menyoo release and licence
+  https://github.com/joeplenty/menyoo-dx12/releases/tag/v4.3.1
+  https://github.com/joeplenty/menyoo-dx12/blob/v4.3.1/LICENSE
+
+  MIT License
+
+  Copyright (c) 2026 joeplenty
+
+  Permission is hereby granted, free of charge, to any person obtaining a copy
+  of this software and associated documentation files (the "Software"), to deal
+  in the Software without restriction, including without limitation the rights
+  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+  copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in all
+  copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+  SOFTWARE.
+
 Model names (MIT) - ViceViewerVI / OpenVI-CE public GTA VI name list.
   Kerosene\vehicles.txt and Kerosene\peds.txt; the drawable names behind the NPC gear names in Extra Pieces (0.12.0).
 

@@ -143,7 +143,8 @@ or `INSTALL.txt` in the zip ([release/INSTALL.txt](release/INSTALL.txt); larp an
 - **Teleport:** to the waypoint or 1,414 named places, saved spots, coordinates, and undo; always lands on the ground
 - **World:** time and every weather, falling snow (EXP), Fix Game Weather, No Restricted Areas (EXP), Clear Area, Reveal
   Map, Open Nearest Vault, traffic and ped density, riots, gravity
-- **Mission:** Auto-Skip When You Fail, Skip Cutscenes, Force Mission Fail (EXP)
+- **Mission:** Auto-Skip When You Fail, Skip Cutscenes, Force Mission Fail (EXP) and the experimental
+  [Director Mode mission picker](docs/MISSION-REPLAY.md) with a ViceHook backup before a replay request
 - **Director tools:** screenshots, freecam, Ghost Observer, Clean Recording Mode, slow motion, speedometer, ESP and minimap blips,
   1,424 animations, NPC Inspector
 - **Spooner:** place, drag, rotate, freeze and attach objects, vehicles and peds from a free camera, with a searchable

@@ -459,7 +459,8 @@ marked **N/A**, and say what to use instead.
   mission the pause menu's choices (Force Mission Fail works on any build).
 - Mission Picker (0.15.1, EXP, build 1.0.2.1) can't start a mission by itself: it opens Progress > Missions and the game asks
   there. The game decides which missions it takes; nothing is unlocked. Some names in its list are other starts or endings of
-  the same mission.
+  the same mission. [Director Mode](MISSION-REPLAY.md) and Mission use the same selector. A replay requires a recognizable
+  ViceHook backup and can still change your progress. Restoring later affects every slot.
 - Hiding the game's own HUD (Clean Recording Mode hides everything Kerosene draws).
 - Wardrobe: since 0.9.2 pieces come off and go on in place (build 1.0.2.1; other builds still respawn the character,
   which can move you to the story character's safe house). A hairstyle, hair colour, tattoo, makeup or nails can't be
