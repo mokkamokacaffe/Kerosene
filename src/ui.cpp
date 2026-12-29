@@ -3000,16 +3000,18 @@ void padGuard(bool reading, double now) {
     layerOnly(all, down, now);
     WORD pass = 0;
     double passFor = 0;
+    WORD used = 0;  // down as a combo
     for (int x = 0; x < 16; ++x) {
         const GuardBit& gb = g_guard[x];
         const LayerBit& lb = g_layerOnly[x];
+        if (gb.state == kGChord) used |= WORD(1u << x);
         if (gb.state == kGPassed || lb.passed) pass |= WORD(1u << x), passFor = std::max(passFor, 0.15);
         else if (gb.replayUntil > now) pass |= WORD(1u << x), passFor = std::max(passFor, gb.replayUntil - now);
         else if (lb.replayUntil > now) pass |= WORD(1u << x), passFor = std::max(passFor, lb.replayUntil - now);
     }
     if (isOpen()) pass &= WORD(~kPadNav);  // the open menu's own buttons stay the menu's
     const WORD hide = WORD(all & ~(kPadLT | kPadRT));  // the triggers are analog to the game: never kept
-    g_guardOn = pads::guardPad(hide, pass, uint32_t(passFor * 1000.0 + 0.5)) || g_guardOn;
+    g_guardOn = pads::guardPad(hide, pass, uint32_t(passFor * 1000.0 + 0.5), used) || g_guardOn;
 }
 }  // namespace
 
