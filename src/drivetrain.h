@@ -22,5 +22,6 @@ extern Options settings;
 extern bool requestedNeutral, requestedRestart;
 } // namespace drive
 namespace pads {
-bool drivingMask(unsigned int hide);
+unsigned int drivingAvailable();  // GameInput buttons the drivetrain can use this frame
+bool drivingMask(unsigned int hide, unsigned int held = 0);
 }

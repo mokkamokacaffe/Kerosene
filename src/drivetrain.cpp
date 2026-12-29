@@ -147,12 +147,17 @@ void controls(Live& l, Input& in, bool blocked) {
     const bool shifting = usePad && p && !(p == 1 && in.armed);
     bool mu = false, md = false;
     const int role = shiftRole(cfg.mode != 0, l.box.selector, tuning::active() && tuning::tune.paddles, in.speed);
-    const bool plus = l.up.update((buttons & upBits[p]) != 0, in.time, shifting, mu, role);
-    const bool minus = l.down.update((buttons & downBits[p]) != 0, in.time, shifting, md, role);
+    // Poll even when unavailable. Button ignores a shortcut (or an unfiltered press)
+    // until release, including when RB outlasts Left as the menu closes.
+    const unsigned freeButtons = pads::drivingAvailable();
+    const bool plus = l.up.update((buttons & upBits[p]) != 0, in.time, shifting && (freeButtons & gameUp[p]), mu, role);
+    const bool minus = l.down.update((buttons & downBits[p]) != 0, in.time, shifting && (freeButtons & gameDown[p]), md, role);
     unsigned hide = (mu ? gameUp[p] : 0) | (md ? gameDown[p] : 0);
+    // A long hold belongs to the game as a physical press, never as a replayed shortcut tap.
+    unsigned held = (l.up.passed ? gameUp[p] : 0) | (l.down.passed ? gameDown[p] : 0);
     const bool clutchAllowed = !cfg.mode && !(cfg.armed && in.armed) && !blocked;
     if (clutchAllowed) in.clutch = ui::keyDown(VK_LSHIFT) || ui::keyDown(VK_SHIFT);
-    if (usePad && clutchAllowed && cfg.clutch && p != 1) {
+    if (usePad && clutchAllowed && cfg.clutch && p != 1 && (freeButtons & (cfg.clutch == 1 ? 0x400 : 0x800))) {
         hide |= cfg.clutch == 1 ? 0x400 : 0x800;
         in.clutch |= (buttons & (cfg.clutch == 1 ? 0x100 : 0x200)) != 0;
     }
@@ -162,13 +167,14 @@ void controls(Live& l, Input& in, bool blocked) {
     int action = 0;
     for (int i = 2; i >= 0; --i) {
         const unsigned bit = rawDirs[aux[i]];
-        const bool available = usePad && bit && !(used & bit) && (i == 2 || (l.equipment & (i + 1)));
+        const bool available = usePad && bit && (freeButtons & gameDirs[aux[i]]) && !(used & bit) && (i == 2 || (l.equipment & (i + 1)));
         bool masked = false;
         if (l.extras[i].update((buttons & bit) != 0, in.time, available, masked)) action = i + 1;
         if (available) used |= bit;
         if (masked) hide |= gameDirs[aux[i]];
+        if (l.extras[i].passed) held |= gameDirs[aux[i]];
     }
-    l.canShift = pads::drivingMask(hide);
+    l.canShift = pads::drivingMask(hide, held);
     if (l.canShift) {
         if (plus != minus) {
             in.shift = plus ? 1 : -1;

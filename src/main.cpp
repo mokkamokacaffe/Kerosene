@@ -229,6 +229,7 @@ void uiMain() {
     const std::string key = ui::keyName(ui::hotkey(ui::Hotkey::Menu));
     util::log("v%s ready (game %u, ViceHook %06X, %s): %s opens the menu", KEROSENE_VERSION_STRING, ver, getHookVersion(),
               ui::layerName(), key.c_str());
+    util::log("%s | startup controller shift preset %d", kCommunityBuild, drive::settings.preset);
     // The same game comes in files of different sizes (a native port packs it into its own .exe): only said, never a condition (#532).
     if (const uint32_t size = gameImageSize()) util::log("game image: %08X bytes (the Xbox file has 0B06D000)", size);
     if (ver != KEROSENE_GAME_BUILD)

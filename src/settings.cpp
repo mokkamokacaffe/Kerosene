@@ -156,6 +156,7 @@ void exportDiagnosticLog() {
             report += util::fmt("Generated:    %s\n", iso);
             report += util::fmt("Kerosene:     v%s (Addon API %u.%u)\n", KEROSENE_VERSION_STRING,
                                 KEROSENE_ADDON_ABI_MAJOR, KEROSENE_ADDON_ABI_MINOR);
+            report += util::fmt("Build:        %s\n", kCommunityBuild);
             report += util::fmt("Game Build:   %u (%s)\n", gv, gv == KEROSENE_GAME_BUILD ? KEROSENE_GAME_BUILD_STR " OK" : "untested");
             report += util::fmt("ViceHook:     %u.%u.%u\n", (vh >> 16) & 0xFF, (vh >> 8) & 0xFF, vh & 0xFF);
             report += util::fmt("Layer:        %s\n", ui::layerName());

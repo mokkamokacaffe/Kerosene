@@ -50,6 +50,7 @@ if errorlevel 1 (
 set "RC=%ERRORLEVEL%"
 if "%~1"=="" (
   "%OUT%\pads_test.exe" native
+  if not errorlevel 0 set "RC=1"
   if errorlevel 1 set "RC=1"
 )
 echo.

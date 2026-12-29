@@ -30,6 +30,9 @@
 #include "engine.h"
 #include "version.h"
 
+// Keep the upstream version for compatibility. Identify the test build in support logs.
+inline constexpr char kCommunityBuild[] = "Community Test 2 (#558 + #434 + #548)";
+
 // Xbox pad keys as ViceHook reports them (winuser.h guards these behind _WIN32_WINNT >= 0x0604).
 #ifndef VK_GAMEPAD_A
 #define VK_GAMEPAD_A 0xC3
@@ -155,6 +158,7 @@ bool cameraPadKept();   // keepCameraPad reaches the game's pad reading (its stu
 // `used`: the buttons down as a combo right now. Where the game's pad objects are filtered (native layers), those presses
 // are never handed on, on the pad that has them, until they're let go.
 bool guardPad(uint32_t hide, uint32_t pass, uint32_t passMs, uint32_t used = 0);
+uint32_t drivingButtons();  // XInput buttons already claimed by the drivetrain
 // 0.13.1 (#258): the buttons the layer hands the game right now, before Kerosene's filter (XInput bits): a pad's, and
 // the stand-in pad larp and its forks build from the keyboard. False: the layer has no pad reading to ask.
 bool layerButtons(uint32_t* xinput);

@@ -3001,9 +3001,12 @@ void padGuard(bool reading, double now) {
     WORD pass = 0;
     double passFor = 0;
     WORD used = 0;  // down as a combo
+    const WORD driving = WORD(pads::drivingButtons());
     for (int x = 0; x < 16; ++x) {
-        const GuardBit& gb = g_guard[x];
-        const LayerBit& lb = g_layerOnly[x];
+        GuardBit& gb = g_guard[x];
+        LayerBit& lb = g_layerOnly[x];
+        // A shift already consumed this tap. Don't replay it if the player leaves the car next frame.
+        if (driving & (1u << x)) gb.replayUntil = lb.replayUntil = 0;
         if (gb.state == kGChord) used |= WORD(1u << x);
         if (gb.state == kGPassed || lb.passed) pass |= WORD(1u << x), passFor = std::max(passFor, 0.15);
         else if (gb.replayUntil > now) pass |= WORD(1u << x), passFor = std::max(passFor, gb.replayUntil - now);

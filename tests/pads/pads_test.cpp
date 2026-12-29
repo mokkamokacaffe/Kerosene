@@ -8,6 +8,7 @@
 // Nothing here touches the game, ViceHook or your settings.
 #define VICEHOOK_BUILDING  // getGameBase is defined below, not imported from ViceHook.dll
 #include "../../src/pads.cpp"
+#include "../../src/drivetrain.h"
 #include <algorithm>
 #include <cstdarg>
 #include <cstdio>
@@ -207,6 +208,8 @@ static int nativePads() {
     // Another copy of Kerosene (a hot reload, or one that takes over), or a fresh start.
     const auto another = [] {
         pads::g_native = pads::g_nativeLooked = pads::g_nativeWait = pads::g_giUnreachable = false;
+        pads::g_driveButtons = pads::g_driveHeld = pads::g_shortcutUsed = 0;
+        pads::g_driveButtonsUntil = 0;
         pads::g_natData = nullptr, pads::g_giNext = 0, pads::g_camKeepAt = 0, pads::g_nativeNext = 0, pads::g_lastKeep = 0;
         pads::g_hid = nullptr, pads::g_hidDone = false, pads::g_hidNext = 0, pads::g_hidTries = 0;
         pads::g_giInput = nullptr, pads::g_giPadDone = pads::g_giKeysDone = false, pads::g_giKeyTables = 0;
@@ -295,6 +298,49 @@ static int nativePads() {
     printf("-- what the combo guard hands on is a press that was kept back, on the pad it was on\n");
     const auto guard = [](bool pass) { pads::guardPad(0x8200, pass ? 0x0200 : 0, 150); };  // RB of RB + Y
     const auto rest = [&] { guard(false), natFrame(0), natFrame(0, 1); Sleep(350); guard(false), natFrame(0), natFrame(0, 1); };
+    // The default menu shortcut is RB + Left. Its guard can ask to replay a
+    // solitary RB after release, or pass a hold before the shift threshold.
+    rest();
+    {
+        drive::Button shift;
+        bool mask = false;
+        const auto step = [&](bool down, drive::Ms t, bool pass, unsigned used = 0) {
+            pads::guardPad(0x204, pass ? 0x200 : 0, 150, used);
+            const bool tap = shift.update(down, t, (pads::drivingAvailable() & 0x800) != 0, mask);
+            return pads::drivingMask(mask ? 0x800 : 0, shift.passed ? 0x800 : 0) && tap;
+        };
+        step(false, 0, false);
+        CHECK(!step(true, 10, false) && natFrame(RB | X) == X, "native: only the shift is withheld");
+        natFrame(0);
+        CHECK(step(false, 90, true) && natFrame(0) == 0, "native: one shift on release, no RB replay");
+        CHECK(!step(false, 110, true) && natFrame(0) == 0, "native: repeated guard requests cannot replay the shift");
+        pads::drivingMask(0);
+        natFrame(RB, 1);
+        guard(true);
+        CHECK(natFrame(0) == 0 && natFrame(RB, 1) == RB, "native: another pad cannot revive the first pad's shift");
+        rest();
+        step(true, 500, false);
+        natFrame(RB);
+        CHECK(!step(true, 799, true) && natFrame(RB) == 0, "native: guard timeout cannot shorten a 299 ms shift");
+        CHECK(!step(true, 800, true) && natFrame(RB) == RB, "native: a 300 ms hold returns to the game");
+        CHECK(!step(false, 810, false) && natFrame(0) == 0, "native: releasing a hold is not a shift");
+        pads::drivingMask(0);
+        rest();
+        step(false, 900, false);
+        CHECK(!step(true, 910, false, 0x204) && natFrame(RB | Left) == 0, "native: the RB + Left shortcut stays out of gameplay");
+        CHECK((pads::drivingAvailable() & 0x400) != 0, "native: shortcut leaves LB available");
+        CHECK(!step(true, 940, false, 0x200) && natFrame(RB) == 0, "native: release Left first, RB stays with the shortcut");
+        CHECK(!step(false, 1110, false) && natFrame(0) == 0, "native: no upshift on releasing the menu shortcut");
+        step(true, 1200, false);
+        step(true, 1220, false, 0x204);
+        CHECK(!step(false, 1300, false), "native: a later Left cancels an already armed RB shift");
+        pads::keepFromGame();
+        step(true, 1400, false);
+        Sleep(130);
+        CHECK(!step(true, 1530, false) && !step(false, 1550, false), "native: regaining the filter mid-press cannot arm a shift");
+        CHECK(!step(true, 1600, false) && step(false, 1650, true), "native: the next independent press still shifts");
+        pads::drivingMask(0);
+    }
     rest();
     natFrame(RB), natFrame(0);  // RB was once pressed on the first
     Sleep(350);
@@ -484,6 +530,18 @@ static int nativePads() {
     CHECK(pads::g_native && !pads::g_giUnreachable && g_creates == 1 && pads::g_stubs.size() == 1 && pads::g_stubs[0] == &pads::g_natData->d,
           "GameInput and the native pads together: the pad is kept from the game in its pad objects");
     CHECK(pads::g_addStubs.size() == 1 && pads::g_giKeyTables == 1, "GameInput has the keyboard's filter, and a stub for the throttle and brake");
+    // Each controller preset, with both a native game pad and GameInput for mods.
+    const struct { uint32_t native, gi; } presets[] = {{RB | LB, 0xC00}, {Up | Down, 0xC0}, {B | X, 0x18}};
+    for (const auto& preset : presets) {
+        pads::drivingMask(preset.gi);
+        g_layerButtons = preset.gi | 0x20;
+        CHECK(natFrame(preset.native | Y) == Y && padNow() == g_layerButtons,
+              "native + GameInput: shift pair filtered only on the game side, Y stays live");
+        CHECK(natFrame(0) == 0, "native + GameInput: release leaves no secondary press");
+        pads::drivingMask(0);
+        CHECK(natFrame(preset.native) == preset.native, "native + GameInput: unbound pair returns to the game");
+        natFrame(0);
+    }
     pads::guardPad(0x8200, 0, 0);
     g_layerButtons = 0;  // GameInput doesn't have the pad the game gets
     CHECK(natFrame(RB | Y | X) == X && pads::layerButtons(&got) && got == (0x8200u | 0x4000), "RB + Y held, the game's pad not from GameInput: it gets neither, and they are still known");
@@ -806,6 +864,18 @@ int main(int argc, char** argv) {
     printf("-- drivetrain buttons\n");
     {
         const uint32_t rb = 0x800, lb = 0x400, nav = 0x3CC;  // GameInput's RB, LB; the menu's d-pad, A and B
+        g_layerButtons = 0;
+        pads::drivingMask(rb);
+        pads::guardPad(0x8200, 0x8200, 150);
+        CHECK(padNow() == 0x20, "GameInput: an RB shift cannot replay, unrelated Y still can");
+        pads::guardPad(0x8300, 0x8300, 150);
+        pads::drivingMask(lb | rb);
+        CHECK(padNow() == 0x20, "GameInput: claiming a shift after the guard cancels just that replay");
+        CHECK(pads::drivingButtons() == 0x300, "GameInput: the UI can discard both shift tap timers");
+        pads::drivingMask(0);
+        CHECK(!pads::drivingButtons(), "GameInput: no shift is claimed after leaving the vehicle");
+        pads::guardPad(0, 0, 0);
+        g_layerButtons = 0xFFFF;
         CHECK(pads::drivingMask(rb) && padNow() == (0xFFFFu & ~rb), "drivetrain: RB kept from the game while it holds it");
         Sleep(130);
         CHECK(padNow() == 0xFFFF, "drivetrain: RB back by itself 95 ms after it stops asking (pause menu, Kerosene gone)");
