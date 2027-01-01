@@ -15,7 +15,9 @@
 //   npc.cpp        NPC inspector (director mode)
 //   mtimers.cpp    Pause Mission Timers (build 1.0.2.1)
 //   world.cpp      World, Time & Weather, Mission
+//   missionev.cpp  Mission: skip a stage, restart or quit the mission, skip a line of dialogue (0.15.6, build 1.0.2.1)
 //   freecam.cpp    Detached freecam, Ghost observer
+//   missionpick.cpp Mission > Mission Picker: a story mission again (0.15.6, build 1.0.2.1)
 //   noclip.cpp     Noclip (on foot and in vehicles)
 //   firstperson.cpp First Person: the game's own first-person view (build 1.0.2.1)
 //   weapons.cpp    Weapons: loadouts (presets, your own, a builder), give one, ammo, gun modes
@@ -754,6 +756,18 @@ void forgetLastSpot();  // the teleport didn't happen after all (you were put ba
 std::vector<locations::Place> list();  // your saved spots, in order (Auto Drive)
 void tickHotkeys();   // UI fiber, every frame: the Teleport to Waypoint and Undo Last Teleport hotkeys
 }  // namespace bookmarks
+// Mission: the pause menu's own choices sent to the mission that runs, and Skip Dialogue Line (missionev.cpp, 0.15.6)
+namespace missionev { void addItems(int missionMenu); const char* off(); bool heard(uint32_t channel);
+                      bool sendTo(uint32_t channel, uint32_t item); }
+// Mission > Mission Picker: a story mission again, through the pause menu's Progress page (missionpick.cpp, 0.15.6, EXP)
+namespace missionpick {
+void addItems(int missionMenu);
+bool inPause();  // UI fiber, once a frame: the game is paused and a pick waits. Then only the menu and tick run
+void tick(double now, bool drew = false);  // drew: something of Kerosene's is on screen in the pause
+bool paused();   // what inPause said in this frame
+void cancel();   // the pick is forgotten; a menu open over the pause can still be used
+void reset();    // that, and the script stops in a pause again, at once
+}  // namespace missionpick
 // Teleports that land you safely (teleport.cpp): you're held still while the spot's collision streams in, put on the
 // ground (or the water surface), and watched for a moment in case you sink through. Everything that crosses the map
 // goes through here: Locations, Teleport to Waypoint, bookmarks, Go to Coordinates, Undo Last Teleport.

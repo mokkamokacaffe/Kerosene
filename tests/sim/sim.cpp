@@ -479,6 +479,7 @@ static uint32_t wfSeasonHash(int set) { return 0x5EA50000u + uint32_t(set); }
 static uint32_t wfPartHash(int set, int part) { return 0xC1C10000u + uint32_t(set * 16 + part); }
 static int32_t wfEpoch() { return g_wfEpoch0 + (g_wfClockStops ? 0 : int32_t(g_simTime * 30.0)); }
 
+static std::set<uint32_t> g_simTalking;  // the conversations being spoken (Skip Dialogue Line, 0.15.6)
 static int countCalls(const std::string& n, double since = 0) { int c = 0; for (auto& k : g_calls) if (k.name == n && k.t >= since) ++c; return c; }
 // 0.13.1: ViceHook's holdGameSaves / autosaveRunning, when a test hands them in: a save asked for while held waits, and
 // is made when the hold is let go (holdGameSaves(0)); what the game holds for Jason at that moment is what it saves.
@@ -486,6 +487,9 @@ static uint64_t g_simJasonPed = 0x8888;  // KEROSENE_SIM_FULL64: the game makes 
 static bool g_simDead = false, g_simFade = false, g_simSwitch = false, g_simNoHold = false;
 static uint32_t g_simOutfitHandle = 0;  // the outfit a lead keeps in a named slot (metaped::simOutfit has its items)
 static uint32_t g_simSaveWaiting = 0, g_simHoldMs = 0, g_simHeldAtSave = 0xFFFFFFFFu;
+static bool g_simPageOpens = true;       // the pause menu opens at a page when it's asked to (Mission Picker, 0.15.6)
+static bool g_simPauseMenu = false;      // it's open: the game's clocks stand, and a script that can be paused doesn't run
+static bool g_simCanBePaused = true;     // Kerosene's script can (SET_THIS_SCRIPT_CAN_BE_PAUSED)
 static int g_simHolds = 0, g_simSavesMade = 0;
 static uint32_t simHoldGameSaves(DWORD ms) {
     ++g_simHolds;
@@ -911,7 +915,11 @@ uint64_t* nativeCall() {
     else if (n == "IS_PED_IN_COMBAT") g_ret[0] = g_combat.count({E(0), E(2)});
     else if (n == "TASK_COMBAT_PED") { dropCombat(E(0)); g_combat.insert({E(0), E(2)}); g_target[E(0)] = E(2); }
     else if (n == "TASK_FOLLOW_TO_OFFSET_OF_ENTITY" || n == "CLEAR_PED_TASKS" || n == "TASK_STAND_STILL") dropCombat(E(0));
+    else if (n == "IS_SCRIPTED_CONVERSATION_PLAYING") g_ret[0] = g_simTalking.count(uint32_t(E(0)));  // 0.15.6
     else if (n == "HAS_ENTITY_BEEN_DAMAGED_BY_ANY_PED") g_ret[0] = g_hurtBy.count(E(0)) && !g_hurtBy[E(0)].empty();
+    else if (n == "_0xFA1DBFBD03C82A74") g_ret[0] = g_simPageOpens;
+    else if (n == "SET_THIS_SCRIPT_CAN_BE_PAUSED") g_simCanBePaused = uint32_t(E(0)) != 0;
+    else if (n == "_GET_GAME_TIMER_NON_SCALED_CLIPPED") g_ret[0] = uint64_t(uint32_t(int(g_simGameMs)));
     else if (n == "HAS_ENTITY_BEEN_DAMAGED_BY_ENTITY") g_ret[0] = g_hurtBy.count(E(0)) && g_hurtBy[E(0)].count(E(2));
     else if (n == "CLEAR_ENTITY_LAST_DAMAGE_ENTITY") g_hurtBy.erase(E(0));
     else if (n == "IS_PED_IN_MELEE_COMBAT") g_ret[0] = g_simMelee && E(0) == g_playerPed;
@@ -1196,7 +1204,7 @@ static void frame() {
     if (g_simFrameHook) g_simFrameHook();
     if (g_simExitIn > 0 && --g_simExitIn == 0 && alive(g_playerVeh)) {  // the late exit (#112)
         Ent& v = W[g_playerVeh]; W[PLAYER].x = v.x + 2.f; W[PLAYER].y = v.y; W[PLAYER].z = v.z; g_playerVeh = 0; }
-    if (!g_simPaused) g_simGameMs += g_simStep * 1000.0;
+    if (!g_simPaused && !g_simPauseMenu) g_simGameMs += g_simStep * 1000.0;
     if (g_simCarPhys && alive(g_playerVeh)) {
         Ent& car = W[g_playerVeh];
         g_simCarVz += g_simCarPend; g_simCarPend = 0.f;
@@ -1213,6 +1221,7 @@ static void frame() {
     if (g_tpWorld) tpWorldTick();
     for (auto& [vk, down] : g_pending) for (auto h : g_handlers) h(DWORD(vk), 1, 0, FALSE, FALSE, down ? FALSE : TRUE, down ? FALSE : TRUE);
     g_pending.clear();
+    if (g_simPauseMenu && g_simCanBePaused) return;
     for (Script* s : g_scripts) {
         if (!s->started) { getcontext(&s->ctx); s->ctx.uc_stack.ss_sp = s->stack.data(); s->ctx.uc_stack.ss_size = s->stack.size(); s->ctx.uc_link = &g_mainCtx; makecontext(&s->ctx, trampoline, 0); s->started = true; }
         if (!s->done && g_simTime >= s->wakeAt) { g_cur = s; swapcontext(&g_mainCtx, &s->ctx); g_cur = nullptr; }
@@ -4140,6 +4149,63 @@ static int itemsRun() {
     return g_fail ? 1 : 0;
 }
 
+// ------------------------------------------------------------------ 0.15.6: the Mission page (KEROSENE_SIM_MISSION=1, 2)
+// The pause menu's own choices sent to the mission (missionev.cpp): what goes out, what asks for a second press, and what
+// each row says when it can't. Phase 2: a game build without the conversation natives.
+namespace missionev { extern bool simOn, simListening; extern std::vector<uint32_t> simSent, simTalks; }
+static int missionRun(int phase) {
+    Ent pl; pl.model = PLAYER_KEY; pl.x = 100; pl.y = 200; pl.z = 30; W[PLAYER] = pl;
+    g_pedOk.insert(PLAYER_KEY);
+    if (phase == 2) g_ndb.erase(0x859E14FF699C0194ull);
+    printf("== 0.15.6 Mission: the pause menu's choices (phase %d)\n", phase);
+    DllMain((HMODULE)0x5000, DLL_PROCESS_ATTACH, nullptr);
+    frames(60);
+    tap(VK_F7); frames(10);
+    CHECK(open("Mission"), "Mission page");
+    size_t n0 = 0;
+    auto press = [&](const char* label) { n0 = g_notes.size(); const bool ok = selectRow(label, 20); tap(VK_RETURN); frames(3); return ok; };
+    auto sent = [](size_t events, uint32_t choice) {  // so many events in all, the last one this choice, each as the pause menu's
+        const auto& s = missionev::simSent;
+        bool as = s.size() == events * 3 && (!events || s[s.size() - 1] == choice);
+        for (size_t i = 0; i + 2 < s.size(); i += 3) as = as && s[i] == joaat("pause_menu") && s[i + 1] == joaat("item_selected");
+        return as;
+    };
+    if (phase == 2) {
+        missionev::simOn = true;
+        missionev::simTalks = {0x11};
+        g_simTalking = {0x11};
+        CHECK(press("Skip Dialogue Line") && notedSince("doesn't have", n0) && !countCalls("SKIP_TO_NEXT_SCRIPTED_CONVERSATION_LINE"),
+              "without the native Skip Dialogue Line says so and calls nothing");
+        printf("\n%d passed, %d failed\n", g_pass, g_fail);
+        return g_fail ? 1 : 0;
+    }
+    CHECK(press("Skip Stage") && notedSince("needs game build 1.0.2.1", n0) && sent(0, 0), "another game build: it says so, nothing is sent");
+    missionev::simOn = true;
+    CHECK(press("Skip Stage") && notedSince("Skip Stage: sent to the mission", n0) && sent(1, 0xB0D1F534u), "Skip Stage: one press, one event");
+    CHECK(press("Restart Checkpoint") && notedSince("Press Restart Checkpoint again", n0) && sent(1, 0xB0D1F534u), "Restart Checkpoint asks for a second press");
+    CHECK(press("Restart Checkpoint") && sent(2, 0x1BA4EF77u), "the second press sends it");
+    CHECK(press("Restart Checkpoint") && notedSince("Press Restart Checkpoint again", n0) && sent(2, 0x1BA4EF77u), "the next one asks again");
+    CHECK(press("Restart Mission") && notedSince("Press Restart Mission again", n0) && sent(2, 0x1BA4EF77u), "a press on another row doesn't count for this one");
+    frames(240);
+    CHECK(press("Restart Mission") && notedSince("Press Restart Mission again", n0) && sent(2, 0x1BA4EF77u), "4 s later it asks again");
+    CHECK(press("Restart Mission") && sent(3, 0x686063B4u), "Restart Mission, pressed twice");
+    CHECK(press("Quit Mission") && press("Quit Mission") && sent(4, 0xC9738CD6u), "Quit Mission, pressed twice");
+    missionev::simListening = false;
+    CHECK(press("Skip Stage") && notedSince("isn't taking it right now", n0) && sent(4, 0xC9738CD6u),
+          "nobody listens (a loading screen): nothing is sent, it would wait for the next mission");
+    missionev::simListening = true;
+    CHECK(press("Skip Dialogue Line") && notedSince("Nobody is talking", n0) && !countCalls("SKIP_TO_NEXT_SCRIPTED_CONVERSATION_LINE"),
+          "Skip Dialogue Line with no conversation");
+    missionev::simTalks = {0x11, 0, 0x22};
+    g_simTalking = {0, 0x22};
+    CHECK(press("Skip Dialogue Line") && notedSince("Line skipped", n0) && countCalls("SKIP_TO_NEXT_SCRIPTED_CONVERSATION_LINE") == 1 &&
+              uint32_t(lastCall("SKIP_TO_NEXT_SCRIPTED_CONVERSATION_LINE")->cells[0]) == 0x22,
+          "Skip Dialogue Line: only the conversation that's playing, by its number, never 0");
+    for (auto& [name, pe] : g_argMismatch) CHECK(false, "%s: pushed %d, expected %d", name.c_str(), pe.first, pe.second);
+    printf("\n%d passed, %d failed\n", g_pass, g_fail);
+    return g_fail ? 1 : 0;
+}
+
 // ------------------------------------------------------------------ 0.11.1: Delete Current Vehicle keeps trying (KEROSENE_SIM_DELETE=1)
 // From akarakalp's pull request #112: the game won't delete a vehicle you still sit in, and CLEAR_PED_TASKS_IMMEDIATELY
 // doesn't always get you out in the same frame ("Couldn't delete" in game). Here the game takes a few frames to let you
@@ -4418,6 +4484,156 @@ static int driveRun() {
     printf("== native argument counts vs NativeDB\n");
     CHECK(g_argMismatch.empty(), "every native call pushed the cell count the NativeDB lists");
     for (auto& [name, pe] : g_argMismatch) printf("    %s: pushed %d, expected %d\n", name.c_str(), pe.first, pe.second);
+    printf("\n%d passed, %d failed\n", g_pass, g_fail);
+    return g_fail ? 1 : 0;
+}
+
+// Phase 3, the Mission Picker (missionpick.cpp): it asks first, opens Progress > Missions at the mission, and sends the
+// mission once that page listens, not before and not later. That page is there only in a pause, and then the game stops the
+// script Kerosene is in, unless it said that it runs on.
+namespace missionev { extern bool simProgress; }
+namespace instance { void simTakenOver(); }
+static int missionPickRun() {
+    Ent pl; pl.model = PLAYER_KEY; pl.x = 100; pl.y = 200; pl.z = 30; W[PLAYER] = pl;
+    g_pedOk.insert(PLAYER_KEY);
+    printf("== 0.15.6 Mission Picker\n");
+    simVhExports()["unloadHandlerRegister"] = reinterpret_cast<FARPROC>(&simUnloadRegister);
+    std::ofstream(g_root + "mods/Kerosene/settings.ini") << "keybind.1=G|none|0|0|mission_picker_1|Prologue|Chapter 1\n";
+    DllMain((HMODULE)0x5000, DLL_PROCESS_ATTACH, nullptr);
+    frames(60);
+    const char* kPage = "_0xFA1DBFBD03C82A74";
+    size_t n0 = 0;
+    auto press = [&](const char* label) { n0 = g_notes.size(); const bool ok = selectRow(label, 80); tap(VK_RETURN); frames(3); return ok; };
+    auto choose = [&](const char* chapter, const char* mission) {  // from a closed menu to the page that asks
+        ui::open(); frames(5);
+        while (ui::testCurrentTitle() != "Main Menu") { ui::pop(); frames(2); }
+        return open("Mission") && open("Mission Picker") && open(chapter) && open(mission);
+    };
+    auto sent = [] { return missionev::simSent.size() / 3; };
+    auto last = [](const char* id) {
+        const auto& s = missionev::simSent;
+        return s.size() >= 3 && s[s.size() - 3] == joaat("progress_menu") && s[s.size() - 2] == joaat("item_selected") && s[s.size() - 1] == joaat(id);
+    };
+    missionev::simOn = true;
+    CHECK(choose("Chapter 1", "Gear Up (2)"), "Mission > Mission Picker > Chapter 1: a name that's there again has a number");
+    CHECK(ui::testCurrentTitle() == "Gear Up (2)" && !countCalls(kPage) && !sent(), "it asks first, on a page with the mission's name");
+    tap(VK_RETURN); frames(3);
+    CHECK(ui::isOpen() && !countCalls(kPage), "another Enter doesn't start it: the warning is the first row");
+    CHECK(press("Stop") && ui::testCurrentTitle() == "Chapter 1" && !countCalls(kPage) && !sent(), "Stop: back to the list, nothing starts");
+    CHECK(open("Gear Up (2)") && press("Yes, Start It"), "Yes, Start It");
+    const Call* c = lastCall(kPage);
+    CHECK(c && c->cells.size() == 3 && c->cells[0] == (joaat("progress") | uint64_t(joaat("missions_card")) << 32) &&
+              c->cells[1] == (joaat("missions_chapter_1") | uint64_t(joaat("ft_amuco_first_interaction")) << 32) && !c->cells[2],
+          "the pause menu is asked for Progress > Missions, the chapter and the mission");
+    CHECK(!ui::isOpen() && notedSince("Confirm it there", n0), "the menu closes and says where to confirm");
+    frames(120);
+    CHECK(!sent(), "nothing is sent while the page doesn't listen");
+    missionev::simProgress = true; frames(20);
+    CHECK(!sent(), "nor in its first moment");
+    missionev::simProgress = false; frames(10); missionev::simProgress = true; frames(20);
+    CHECK(!sent(), "a page that opens again starts over");
+    frames(40);
+    CHECK(sent() == 1 && last("ft_amuco_first_interaction"), "then the mission goes out, on the Progress page's channel");
+    frames(300);
+    CHECK(sent() == 1, "once");
+    missionev::simProgress = false; g_simPageOpens = false;
+    CHECK(choose("Other Missions", "Prologue") && press("Yes, Start It") && notedSince("within 90 s", n0), "the page doesn't open: it says how to");
+    frames(60 * 60); missionev::simProgress = true; frames(60);
+    CHECK(sent() == 2 && last("int_cred"), "opened by hand a minute later, it goes out");
+    missionev::simProgress = false;
+    CHECK(choose("Chapter 5", "The End of the Road") && press("Yes, Start It"), "another one");
+    n0 = g_notes.size(); frames(60 * 92); missionev::simProgress = true; frames(60);
+    CHECK(sent() == 2 && notedSince("didn't open in time", n0), "after 90 s it's forgotten, and says so");
+    missionev::simProgress = false;
+    CHECK(choose("Chapter 5", "The End of the Road") && press("Yes, Start It"), "another one, to be cancelled");
+    ui::open(); frames(5);
+    while (ui::testCurrentTitle() != "Main Menu") { ui::pop(); frames(2); }
+    CHECK(open("Mission") && open("Mission Picker") && press("Cancel Mission Pick") && notedSince("Mission pick forgotten", n0), "Cancel Mission Pick");
+    CHECK(press("Cancel Mission Pick") && notedSince("No mission is waiting", n0), "again: there's none");
+    missionev::simProgress = true; frames(60);
+    CHECK(sent() == 2, "a cancelled pick isn't sent");
+    missionev::simProgress = false;
+    CHECK(press("Random Mission") && ui::testCurrentTitle() != "Mission Picker" && sent() == 2, "Random Mission asks first too");
+    CHECK(press("Yes, Start It"), "a mission waits for its page");
+    CHECK(!g_simCanBePaused, "as long as one does, a pause doesn't stop Kerosene's script");
+    world::reset();  // Turn Everything Off, Unload and Reset Kerosene
+    const bool again = g_simCanBePaused;
+    missionev::simProgress = true; frames(60);
+    CHECK(sent() == 2 && again, "Turn Everything Off forgets it, and a pause stops the script again");
+    missionev::simProgress = false; g_simPageOpens = true;
+
+    // In the pause menu itself.
+    auto pick = [&] { return choose("Chapter 5", "The End of the Road") && press("Yes, Start It"); };
+    CHECK(pick() && !g_simCanBePaused, "a pick");
+    g_simPauseMenu = true; frames(3);
+    double t = g_simTime + 1e-6;
+    bool ran = false;
+    jobs::post("Test", [&ran] { ran = true; });
+    frames(60);
+    CHECK(!countCalls("PLAYER_PED_ID", t) && !ran, "the pause menu: no feature runs, and a job waits (%d)", countCalls("PLAYER_PED_ID", t));
+    missionev::simProgress = true; frames(60);
+    CHECK(sent() == 3 && last("bil_pent"), "its page listens: the mission goes out in the pause");
+    frames(60 * 12);
+    CHECK(g_simCanBePaused && !ran, "what it said is gone from the screen: the pause stops the script");
+    g_simPauseMenu = missionev::simProgress = false; t = g_simTime + 1e-6; frames(60);
+    CHECK(countCalls("PLAYER_PED_ID", t) >= 60 && ran, "the game goes on: the features and the job too");
+    CHECK(pick(), "another one, and its page never listens");
+    n0 = g_notes.size(); g_simPauseMenu = true; frames(60 * 45);
+    CHECK(sent() == 3 && notedSince("didn't open in time", n0) && g_simCanBePaused, "30 s in the pause: forgotten, and the script stops");
+    g_simPauseMenu = false; frames(5);
+    CHECK(pick(), "another one");
+    g_simPauseMenu = true; frames(5); tap(VK_F7); frames(10);
+    while (ui::testCurrentTitle() != "Main Menu") { ui::pop(); frames(2); }
+    CHECK(ui::isOpen() && open("Mission") && open("Mission Picker") && press("Cancel Mission Pick"), "the menu opens over that pause: Cancel Mission Pick");
+    frames(60 * 12);
+    CHECK(!g_simCanBePaused, "the script runs on while the menu is on screen");
+    tap(VK_F7); frames(60);
+    CHECK(!ui::isOpen() && g_simCanBePaused, "closed: the pause stops it");
+    g_simPauseMenu = false; frames(5);
+    CHECK(pick(), "another one");
+    g_simPauseMenu = true; frames(5); tap(VK_F7); frames(10);
+    while (ui::testCurrentTitle() != "Main Menu") { ui::pop(); frames(2); }
+    CHECK(open("Settings") && press("Turn Everything Off"), "Turn Everything Off over that pause");
+    frames(60 * 12);
+    CHECK(!g_simCanBePaused && ui::isOpen() && selectRow("Reset Kerosene", 80), "the menu still works");
+    missionev::simProgress = true; frames(60); missionev::simProgress = false;
+    CHECK(sent() == 3, "and the pick is forgotten");
+    tap(VK_F7); frames(60);
+    CHECK(!ui::isOpen() && g_simCanBePaused, "closed: the pause stops the script");
+    g_simPauseMenu = false; frames(5);
+    CHECK(pick() && !g_simCanBePaused, "another one");
+    for (auto h : g_simUnloadHandlers) h();
+    CHECK(g_simCanBePaused, "ViceHook's unload handler (a reload): a pause stops the script again");
+    CHECK(pick() && !g_simCanBePaused, "another one");
+    instance::simTakenOver(); frames(3);
+    CHECK(g_simCanBePaused, "another copy of Kerosene takes the game over: here too");
+    frames(120);
+    CHECK(pick(), "another one");
+    n0 = g_notes.size(); missionev::simOn = false; missionev::simProgress = true; frames(60);  // a row of the Mission page faulted
+    CHECK(sent() == 3 && notedSince("switched off after a fault", n0), "the events are switched off meanwhile: nothing is sent, and it says so");
+    missionev::simOn = true; missionev::simProgress = false;
+
+    // A key bound to a mission is that mission's, whichever chapter was open last.
+    CHECK(choose("Other Missions", "Prologue"), "Other Missions > Prologue");
+    ui::close(); frames(5);
+    tap('G'); frames(10);
+    CHECK(ui::testCurrentTitle() == "Prologue" && press("Yes, Start It") && uint32_t(lastCall(kPage)->cells[1] >> 32) == joaat("int_prolo"),
+          "a key bound to Chapter 1's Prologue asks for that one");
+    world::reset();
+    int all = 0;
+    for (const char* ch : {"Chapter 1", "Chapter 2", "Chapter 3", "Chapter 4", "Chapter 5", "Other Missions"}) {
+        ui::open(); frames(5);
+        while (ui::testCurrentTitle() != "Main Menu") { ui::pop(); frames(2); }
+        CHECK(open("Mission") && open("Mission Picker") && open(ch), "%s", ch);
+        const std::vector<std::string> rows = ui::testRowLabels();
+        CHECK(std::set<std::string>(rows.begin(), rows.end()).size() == rows.size(), "%s: every row has a name of its own (%d)", ch, int(rows.size()));
+        all += int(rows.size());
+    }
+    CHECK(all == 145, "all 145 missions of the list are there (%d)", all);
+    missionev::simOn = false; missionev::simProgress = false;
+    CHECK(choose("Chapter 1", "Gone Fishing") && press("Yes, Start It") && notedSince("needs game build 1.0.2.1", n0) && sent() == 3,
+          "another game build: it says so");
+    for (auto& [name, pe] : g_argMismatch) CHECK(false, "%s: pushed %d, expected %d", name.c_str(), pe.first, pe.second);
     printf("\n%d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
 }
@@ -7579,6 +7795,7 @@ int main() {
     if (getenv("KEROSENE_SIM_HUD")) return hudRun();
     if (getenv("KEROSENE_SIM_THEME")) return themeRun();
     if (getenv("KEROSENE_SIM_INPUT")) return inputRun();
+    if (const char* m = getenv("KEROSENE_SIM_MISSION")) return atoi(m) == 3 ? missionPickRun() : missionRun(atoi(m));
     if (getenv("KEROSENE_SIM_EVENTS")) return eventsRun();
     if (getenv("KEROSENE_SIM_APITEST")) return apitestRun();
     if (getenv("KEROSENE_SIM_MTIMERS")) return mtimersRun();

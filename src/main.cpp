@@ -163,7 +163,8 @@ void buildMenus() {
                   "edit and attach them. By Kyuhl (PR #106).")
             .link("Sandbox", sandboxM, "24 toys for the world: Tornado, Black Hole, Vehicle Gun, Super Punch, "
                   "Telekinesis, Meteor Shower and more. By Gamen0ut (PR #174).")
-            .link("Mission", mission, "Skip the fail screen and cutscenes, or force a mission fail.")
+            .link("Mission", mission, "Skip a stage, a cutscene, the fail screen or a line of dialogue, restart or quit the mission, or "
+                  "force a mission fail.")
             .link("Workshop", workshopM, "Themes and addons from kerosene.gg: browse them, try a theme on, and install, "
                   "update or remove them right here.")
             .val([] { const int n = workshop::updateCount(); return n ? util::fmt(i18n::tr(n == 1 ? "%d update" : "%d updates").c_str(), n) : std::string(); })
@@ -250,6 +251,7 @@ void uiMain() {
             mtimers::off(true);  // nothing here ends the pause any more, and the other copy can't put its own hooks in
             world::clockOff();
             weather::settle();
+            missionpick::reset();
             instance::waitForTurn();
             last = util::now();
             continue;
@@ -258,6 +260,16 @@ void uiMain() {
             perf::frameStart();
             input::beginFrame();
             noclip::beginFrame();
+            if (missionpick::inPause()) {  // 0.15.6: a picked mission waits for the pause menu: no feature works on a game that stands still
+                PERF("pads::tick", pads::tick());
+                PERF("ui::tick", ui::tick(now, dt));
+                const bool drew = ui::takeDrew();
+                missionpick::tick(now, drew);
+                wine::frame(now, drew);
+                perf::frameEnd(now);
+                WAIT(0);
+                continue;
+            }
             if (!recovered && game::me().valid()) {
                 freecam::recoverAfterReload();
                 noclip::recoverAfterReload();
@@ -312,6 +324,7 @@ void uiMain() {
             PERF("mtimers::tick", mtimers::tick(now));  // Pause Mission Timers (0.15.5, #387)
             PERF("world::tick", world::tick(now));
             PERF("restricted::tick", restricted::tick(now));  // No Restricted Areas
+            PERF("missionpick::tick", missionpick::tick(now));  // Mission Picker (0.15.6)
             PERF("sandbox::tick", sandbox::tick(now));  // Sandbox (0.12.0, Gamen0ut's #174)
             PERF("noclip::tick", noclip::tick(now, dt));
             PERF("animals::tick", animals::tick(now));
@@ -345,6 +358,7 @@ void uiMain() {
             perf::frameEnd(now);
         } else {
             metaped::askedTick(now);  // 0.15.5 (#551): the last pieces asked for are given back
+            missionpick::reset();
             undo::tick(now);  // 0.15.0: what the unloading couldn't undo at once (a marker the game kept); then it's one check
         }
         WAIT(0);

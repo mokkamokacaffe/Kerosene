@@ -52,7 +52,7 @@ void workerMain() {
     g_fiber = GetCurrentFiber();
 #endif
     for (;;) {
-        if (!g_queue.empty()) {
+        if (!g_queue.empty() && !missionpick::paused()) {  // 0.15.6: a job waits for a game that goes on
             Job job = std::move(g_queue.front());
             g_queue.erase(g_queue.begin());
             g_current = job.label;

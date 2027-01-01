@@ -181,10 +181,21 @@ Ped bodies (data) - DurtyFree/gta-vi-data-dumps, https://github.com/DurtyFree/gt
   each human model in peds.txt, the body it's built on (its FragName) and its scale, so Match Body can put a woman's
   look on Lucia and a man's on Jason. Its ped data also showed which brawling style and health config the leads use.
 
+Mission page (MIT) - menyoo-dx12 4.3.1, Copyright (c) 2026 joeplenty (hook.rs dispatch_ui_replay_event and
+  apply_dispatch_pause_menu_mission_action, config/rvas.json)
+  Skip Stage, Restart Checkpoint, Restart Mission and Quit Mission (0.15.6) send the mission the pause menu's own event, as
+  menyoo-dx12 does: the idea, the channel, the four choices and, for game build 1.0.2.1, the function and the object it
+  sends with are from there. Kerosene's code (src/missionev.cpp) is its own.
+
 Ped categories (data) - DurtyFree/gta-vi-data-dumps, https://github.com/DurtyFree/gta-vi-data-dumps
   Kerosene\peds.txt (0.12.0) is sorted by tools/gen_ped_categories.py from its peds.json (game build 1.0.2.1): each
   ped's personality, relationship group and loadout put mission peds with gangs, police, security, military and the
   rest; 2,164 of its unnamed records were named by matching their hashes against the name list below.
+
+Mission Picker (MIT) - menyoo-dx12 4.3.1, Copyright (c) 2026 joeplenty (config/names.json "missions"; hook.rs
+  uiapp_launch_with_deeplink24 and dispatch_ui_replay_event)
+  The list of 145 story missions (src/missions_catalog.inc: chapter, name and id) and the way a mission is started again
+  through the pause menu's Progress page (0.15.6) are from there. Kerosene's code (src/missionpick.cpp) is its own.
 
 Model names (MIT) - ViceViewerVI / OpenVI-CE public GTA VI name list.
   Kerosene\vehicles.txt and Kerosene\peds.txt; the drawable names behind the NPC gear names in Extra Pieces (0.12.0).

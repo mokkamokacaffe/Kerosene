@@ -481,6 +481,11 @@ for m in HUD=1 HUD=2 INPUT=1 EVENTS=1 SERVICES=1 APITEST=1; do
   env KEROSENE_SIM_ROOT="$PWD/run_api13/" KEROSENE_SIM_$m ./sim
 done
 rm -rf run_api13
+# The Mission page: the pause menu's choices sent to the mission, Skip Dialogue Line and the Mission Picker (0.15.6).
+for m in 1 2 3; do
+  rm -rf run_mission && mkdir -p run_mission/mods/Kerosene && cp -r ../../data/* run_mission/mods/Kerosene/
+  KEROSENE_SIM_ROOT="$PWD/run_mission/" KEROSENE_SIM_MISSION=$m ./sim
+done
 # Themes (0.13.5): every built-in theme, the example themes and the style engine's test themes on six pages each
 # (theme_*.txt; tools/theme_render.py draws them, tools/theme_compare.py compares two builds); the theme key list
 # matches src/ui.cpp.
