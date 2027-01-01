@@ -4868,7 +4868,12 @@ static int directorPickRun() {
                       "%s: no backup, player query or second handoff while paused", action);
             }
             tap(VK_F7); frames(60);
-            CHECK(!ui::isOpen() && g_simCanBePaused, "%s: closing the menu lets the script pause", action);
+            if (paused) {
+                // The rejected pick just posted a notice. Keep drawing it until it expires (up to 10 s).
+                CHECK(!ui::isOpen() && !g_simCanBePaused, "%s: only the resume notice keeps drawing after close", action);
+                frames(60 * 12);
+            }
+            CHECK(!ui::isOpen() && g_simCanBePaused, "%s: the script can pause once the menu and notices are gone", action);
             g_simPauseMenu = false; frames(90); missionev::simProgress = false;
             CHECK(job.calls == 1 && countCalls(page) == pagesBefore + 1 && missionev::simSent.size() == sent,
                   "%s: no late replay when Progress starts listening or gameplay resumes (paused=%d)", action, paused);
