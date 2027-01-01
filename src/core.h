@@ -78,6 +78,7 @@ bool writeFile(const std::wstring& path, const std::string& text);
 // The same, by a short-lived thread (0.11.1): the game's frame doesn't wait for the disk (or antivirus). Until it is
 // on disk, readLines and fileExists already see the new text, and a writeFile of the same file replaces it.
 void writeFileSoon(const std::wstring& path, const std::string& text);
+void discardPendingWrite(const std::wstring& path);  // after ownership changed
 // Reset Kerosene (0.12.0, #101): writes to these files are dropped for `seconds` (a text still waiting for the disk too,
 // and one being written is finished first), so a module saving its options meanwhile can't put back a file that was just
 // moved aside. Other files are written as usual.
@@ -106,6 +107,7 @@ int padFamily();  // the face-button style of the pad pressed last: 0 Xbox (A/B)
 struct Ini {
     std::vector<std::pair<std::string, std::string>> kv;
     bool load(const std::wstring& path);
+    bool load(const std::wstring& path, bool* readError);  // distinguish missing from unreadable
     bool save(const std::wstring& path, const char* header) const;
     void saveSoon(const std::wstring& path, const char* header) const;  // by writeFileSoon
     std::string get(const std::string& k, const std::string& def = "") const;

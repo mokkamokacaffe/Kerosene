@@ -17,6 +17,7 @@ namespace {
 std::wstring path() { return util::dataDir() + L"settings.ini"; }
 int g_waiting = -1;  // the hotkey waiting for a key press (Settings > Hotkeys), or -1
 int g_languageChoice = 0;
+bool g_retryDiscordOff = false;
 
 // Read the last maxBytes of a log file without failing if another module has it open for writing.
 std::string readLogTail(const std::wstring& filePath, size_t maxBytes, bool* found) {
@@ -523,9 +524,18 @@ bool hotkeyUsesPad(int combo, std::string* who) {
     return false;
 }
 
+void refreshDiscordPresence() {
+    // A different copy may have switched sharing off. Never resume on a missing or unreadable file.
+    util::Ini ini;
+    bool readError = false;
+    discordPresence::enabled() = !g_retryDiscordOff && ini.load(path(), &readError) && !readError &&
+                                 ini.get("discord_presence", "1") == "1";
+}
+
 void load() {
     util::Ini ini;
-    ini.load(path());
+    bool readError = false;
+    ini.load(path(), &readError);
     i18n::setLanguage(ini.get("language", "en-US"));
     ui::Settings& s = ui::settings;
     s.language = i18n::language();
@@ -558,7 +568,7 @@ void load() {
     s.newTags = ini.geti("new_tags", s.newTags) != 0;
     updates::enabled() = ini.geti("update_check", 1) != 0;
     // Default on only when the key is absent. Keep an explicit opt-out across upgrades.
-    discordPresence::enabled() = ini.get("discord_presence", "1") == "1";
+    discordPresence::enabled() = !g_retryDiscordOff && !readError && ini.get("discord_presence", "1") == "1";
     vehicles::setPlate(ini.get("vehicle_plate"));
     keroradio::read(ini);
     ui::setSeenNewList(ini.get("new_seen"));
@@ -610,9 +620,12 @@ void load() {
     // Clean recording mode always starts off, so a fresh game never hides the menu's notifications.
 }
 
-void save() {
+static void saveSettings(bool sharingChanged) {
+    if (sharingChanged && !discordPresence::enabled()) discordPresence::stop();
     util::Ini ini;
-    ini.load(path());  // keep keys other modules store here (freecam_cam_hash)
+    bool unreadable = false;
+    ini.load(path(), &unreadable);
+    if (unreadable && !sharingChanged && !g_retryDiscordOff) return;
     const ui::Settings& s = ui::settings;
     ini.setf("menu_x", s.x);
     ini.setf("menu_y", s.y);
@@ -638,7 +651,6 @@ void save() {
     ini.seti("experimental", s.experimental);
     ini.seti("new_tags", s.newTags);
     ini.seti("update_check", updates::enabled());
-    ini.seti("discord_presence", discordPresence::enabled());
     ini.set("new_seen", ui::seenNewList());
     for (int i = 0; i < int(ui::Hotkey::Count); ++i) {
         if (i != int(ui::Hotkey::ReloadPlugins))  // ViceHook keeps that key (ViceHook.ini [keys] reload_key)
@@ -651,7 +663,7 @@ void save() {
     workshop::writeSettings(ini);  // 0.13.5
     hud::writeSettings(ini);       // 0.13.5
     input::writeSettings(ini);     // 0.13.5: addons' hotkeys
-    ini.saveSoon(path(), "# Kerosene settings (written by the menu; safe to edit while the game is closed)\n"
+    static constexpr char header[] = "# Kerosene settings (written by the menu; safe to edit while the game is closed)\n"
                          "# Hotkeys (menu_key, clean_key, ghost_key, noclip_key, first_person_key, waypoint_key, undo_teleport_key,\n"
                          "# auto_drive_key, vehicle_jump_key, restore_character_key, spooner_key, search_key, favorites_key,\n"
                          "# favorite_row_key: the open menu's Add / Remove Favorite key, = unless changed; noclip_faster_key and\n"
@@ -675,8 +687,26 @@ void save() {
                          "# Reload Plugins: its key is ViceHook's own (ViceHook.ini beside ViceHook.dll: [keys] reload_key=Insert, or\n"
                          "# none); reload_plugins_pad is Kerosene's.\n"
                          "# Key Bindings: keybind.N=<[Ctrl+][Alt+][Shift+]key, or none>|<pad combo, or none>|<when: 0 always, 1 on\n"
-                         "# foot, 2 in a vehicle>|<keep from game: 0/1>|<page>|<row> (the page and row by their English names).\n");
+                         "# foot, 2 in a vehicle>|<keep from game: 0/1>|<page>|<row> (the page and row by their English names).\n";
+    if (!sharingChanged && !g_retryDiscordOff) {
+        ini.saveSoon(path(), header);  // preserve the sharing choice we just read
+        return;
+    }
+    // A queued write can't report failure. Confirm this choice now, including during Reset's write hold.
+    const bool share = discordPresence::enabled();
+    ini.seti("discord_presence", share);
+    util::Ini saved;
+    if (!unreadable && ini.save(path(), header) && saved.load(path(), &unreadable) && !unreadable &&
+        saved.get("discord_presence") == (share ? "1" : "0")) {
+        g_retryDiscordOff = false;
+        return;
+    }
+    discordPresence::enabled() = false;
+    if (sharingChanged) util::notify("Discord sharing is off for now. Couldn't save. Change a setting to retry.");
+    g_retryDiscordOff = true;
 }
+
+void save() { saveSettings(false); }
 
 int buildMenu() {
     // 0.11.0: Settings (was Menu Settings): what's changed often on its page, the menu's look on Appearance, and what's
@@ -783,7 +813,7 @@ int buildMenu() {
         .val([] { return updates::status(); })
         .toggle("Discord Rich Presence", &discordPresence::enabled(),
                 "Show your launcher, time played and a Get Kerosene button on Discord. "
-                "Turn off Multiplayer's Discord Rich Presence first if you use both.", persist)
+                "Turn off Multiplayer's Discord Rich Presence first if you use both.", [] { saveSettings(true); })
         .link("Addon Settings", addons::settingsMenu(), "Switch addons on and off, rescan for new ones, their limits.")
         .link("Workshop", workshop::settingsMenu(), "Themes and addons from kerosene.gg: on or off, automatic updates, "
               "the picture cache.")
@@ -883,11 +913,11 @@ int buildMenu() {
             vtuner::save();     // 0.15.0: the Handling Tuner stays off at the next start too
             keroradio::switchOff();
             discordPresence::enabled() = false;
-            save();
             aimassist::off();
             surfaceGrip::off();
             wardrobe::alwaysShoelessOff();
             util::notify("All Kerosene effects off");
+            saveSettings(true);
             addons::effectsOff();  // 0.15.0: what addons changed goes back, then they're told
         })
         .link("Reset Kerosene", resetkero::buildMenu(), "Every setting back to default, and Jason and Lucia back to "

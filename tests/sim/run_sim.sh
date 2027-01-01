@@ -423,6 +423,11 @@ KEROSENE_SIM_ROOT="$PWD/run_padkeys/" KEROSENE_SIM_PADKEYS=2 ./sim
 rm -rf run_mtimers && mkdir -p run_mtimers/mods/Kerosene && cp -r ../../data/* run_mtimers/mods/Kerosene/
 KEROSENE_SIM_ROOT="$PWD/run_mtimers/" KEROSENE_SIM_MTIMERS=1 ./sim
 rm -rf run_mtimers
+# Discord Rich Presence menu, persistence and two copies handing the game back.
+discord_run=$(mktemp -d)
+mkdir -p "$discord_run/mods/Kerosene" && cp -r ../../data/* "$discord_run/mods/Kerosene/"
+KEROSENE_SIM_ROOT="$discord_run/" KEROSENE_SIM_DISCORD=1 ./sim
+rm -rf -- "$discord_run"
 # The pad works the menu (0.10.2), and Spooner Mode on a pad: flying, looking, the object browser, rotating (0.12.0).
 rm -rf run_pad && mkdir -p run_pad/mods/Kerosene && cp -r ../../data/* run_pad/mods/Kerosene/
 KEROSENE_SIM_ROOT="$PWD/run_pad/" KEROSENE_SIM_PAD=1 ./sim

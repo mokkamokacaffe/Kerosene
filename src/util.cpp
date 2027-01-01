@@ -238,7 +238,7 @@ void addLines(std::vector<std::string>& lines, std::string& cur, const char* buf
     }
 }
 
-std::vector<std::string> readLines(const std::wstring& path) {
+static std::vector<std::string> readLinesChecked(const std::wstring& path, bool* readError) {
     std::vector<std::string> lines;
     std::string cur;
     std::string pending;
@@ -246,7 +246,10 @@ std::vector<std::string> readLines(const std::wstring& path) {
         addLines(lines, cur, pending.data(), pending.size(), true);
     } else {
         FILE* f = _wfopen(path.c_str(), L"rb");
-        if (!f) return lines;
+        if (!f) {
+            if (readError) *readError = true;
+            return lines;
+        }
         char buf[4096];
         size_t n;
         bool first = true;
@@ -254,6 +257,7 @@ std::vector<std::string> readLines(const std::wstring& path) {
             addLines(lines, cur, buf, n, first);
             first = false;
         }
+        if (readError && ferror(f)) *readError = true;
         fclose(f);
     }
     if (!cur.empty()) {
@@ -261,6 +265,10 @@ std::vector<std::string> readLines(const std::wstring& path) {
         lines.push_back(cur);
     }
     return lines;
+}
+
+std::vector<std::string> readLines(const std::wstring& path) {
+    return readLinesChecked(path, nullptr);
 }
 
 // Write to a temp file and swap it in, so a crash mid-write never leaves a half file.
@@ -378,6 +386,14 @@ void writeFileSoon(const std::wstring& path, const std::string& text) {
     writePending(path, text, gen);  // no thread (or the simulator): now
 }
 
+void discardPendingWrite(const std::wstring& path) {
+    {
+        std::lock_guard<std::mutex> lock(g_wLock);
+        g_pending.erase(path);
+    }
+    std::lock_guard<std::mutex> disk(g_wDisk);  // finish any write already in progress
+}
+
 void holdFiles(const std::vector<std::wstring>& paths, double seconds) {
     {
         std::lock_guard<std::mutex> lock(g_wLock);
@@ -414,10 +430,22 @@ const std::string& gameSessionId() {
 }
 
 // ---- Ini --------------------------------------------------------------------------------------
-bool Ini::load(const std::wstring& path) {
+bool Ini::load(const std::wstring& path) { return load(path, nullptr); }
+
+bool Ini::load(const std::wstring& path, bool* readError) {
     kv.clear();
-    if (!fileExists(path)) return false;
-    for (const std::string& raw : readLines(path)) {
+    if (readError) *readError = false;
+    if (!fileExists(path)) {
+#ifdef _WIN32
+        if (readError) {
+            const DWORD attributes = GetFileAttributesW(path.c_str());
+            const DWORD error = GetLastError();
+            *readError = attributes != INVALID_FILE_ATTRIBUTES || (error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND);
+        }
+#endif
+        return false;
+    }
+    for (const std::string& raw : readLinesChecked(path, readError)) {
         std::string l = trim(raw);
         if (l.empty() || l[0] == '#' || l[0] == ';' || l[0] == '[') continue;
         size_t eq = l.find('=');

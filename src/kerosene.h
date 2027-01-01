@@ -794,6 +794,7 @@ namespace settingsm {
 int buildMenu();
 void load();
 void save();
+void refreshDiscordPresence();  // after another copy owned the menu
 void rebindHotkey(ui::Hotkey h);        // press the new key for h (Esc: no key; Backspace cancels), as in Settings > Hotkeys
 std::string hotkeyValue(ui::Hotkey h);  // "End", "F4 (auto) / RB+Left", "- / LB+Down", "-" (none)
 void clearHotkey(ui::Hotkey h);         // its key back to automatic, no pad combo (Right on a hotkey row)

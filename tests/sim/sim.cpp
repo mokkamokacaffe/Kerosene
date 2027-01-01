@@ -6826,6 +6826,61 @@ static int mtimersRun() {
     return g_fail ? 1 : 0;
 }
 
+// Discord is absent in the simulator. Exercise the real menu, settings file and ownership loop.
+namespace settingsm { void save(); }
+static int discordRun() {
+    Ent pl; pl.model = PLAYER_KEY; W[PLAYER] = pl;
+    g_pedOk.insert(PLAYER_KEY);
+    DllMain((HMODULE)0x5000, DLL_PROCESS_ATTACH, nullptr);
+    frames(60);
+    tap(VK_F7); frames(8);
+    const auto path = util::dataDir() + L"settings.ini";
+    const char* row = "Discord Rich Presence";
+    CHECK(open("Settings") && open("Advanced") && selectRow(row), "Settings > Advanced > Discord Rich Presence");
+    const int page = ui::testPageByTitle("Advanced");
+    auto sharing = [&] { return ui::testRowToggle(page, row); };
+    auto saved = [&](const char* line) {
+        for (const auto& l : util::readLines(path)) if (l == line) return true;
+        return false;
+    };
+    auto toggle = [] { tap(VK_RETURN); frames(3); };
+    CHECK(sharing() == 1, "sharing defaults to on");
+    toggle();
+    CHECK(sharing() == 0 && saved("discord_presence=0"), "opt-out committed");
+    toggle();
+    CHECK(sharing() == 1 && saved("discord_presence=1"), "opt-in committed");
+    util::holdFiles({path}, 30);
+    const auto before = g_notes.size();
+    toggle();
+    CHECK(sharing() == 0 && saved("discord_presence=1") && notedSince("Couldn't save", before),
+          "write held: sharing stops and the user knows it wasn't saved");
+    util::holdFiles({path}, 0);
+    settingsm::save();
+    CHECK(saved("discord_presence=0"), "next save retries the opt-out");
+    toggle();
+    instance::simTakenOver(); frames(2);
+    CHECK(sharing() == 1 && util::writeFile(path, "other_key=keep\ndiscord_presence=0\n"), "other owner opts out");
+    frames(60);
+    CHECK(sharing() == 0, "returning owner honors opt-out");
+    settingsm::save();
+    CHECK(saved("discord_presence=0") && saved("other_key=keep"), "ordinary save preserves both keys");
+    toggle();
+    CHECK(sharing() == 1, "sharing on again");
+    tap(VK_BACK); frames(3);
+    CHECK(selectRow("Turn Everything Off", 80), "Turn Everything Off is available");
+    toggle();
+    CHECK(sharing() == 0 && saved("discord_presence=0"), "Turn Everything Off saves the opt-out");
+    settingsm::load();
+    CHECK(sharing() == 0, "reloading preferences keeps sharing off");
+    for (const char* value : {"", "true", "1x", "2", "-1"}) {
+        util::writeFile(path, std::string("discord_presence=") + value + "\n");
+        settingsm::load();
+        CHECK(sharing() == 0, "malformed preference '%s' stays off", value);
+    }
+    printf("\n%d passed, %d failed\n", g_pass, g_fail);
+    return g_fail ? 1 : 0;
+}
+
 // ------------------------------------------------------------------ the whole menu tree, for a review (KEROSENE_SIM_DUMP)
 void menuDump();  // dump_test.cpp
 void menuExportJson(const char* path);
@@ -7582,6 +7637,7 @@ int main() {
     if (getenv("KEROSENE_SIM_EVENTS")) return eventsRun();
     if (getenv("KEROSENE_SIM_APITEST")) return apitestRun();
     if (getenv("KEROSENE_SIM_MTIMERS")) return mtimersRun();
+    if (getenv("KEROSENE_SIM_DISCORD")) return discordRun();
     if (getenv("KEROSENE_SIM_SERVICES")) return servicesRun();
     // fake game content
     FILE* vf = fopen("/tmp/veh_names.txt", "r"); char buf[256];
