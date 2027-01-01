@@ -77,6 +77,8 @@ Older versions: the [changelog](CHANGELOG.md), or [kerosene.gg/changelog](https:
 ## Discord Rich Presence
 
 **Discord Rich Presence is on by default.** Turn it off in **Settings > Advanced** to stop sharing.
+If Kerosene can't save the change, it keeps sharing off for this session and warns you.
+Change any menu setting after fixing file access to retry the save.
 With activity sharing enabled in Discord, friends can see **Grand Theft Auto VI**, a line like
 **Playing VODKA with Kerosene**, elapsed time and a [Get Kerosene](https://kerosene.gg) button.
 
@@ -86,6 +88,10 @@ Discord displays the Kerosene badge over the launcher icon where available, or o
 You can start Discord after the game. Kerosene pauses its own card while Multi's Rich Presence is on.
 To use Kerosene's card instead, turn off **Addons > Multiplayer > Display > Discord Rich Presence**.
 The card never includes a username, local path, lobby code or game location.
+
+Kerosene checks the Discord desktop client's signature on Windows. Under Wine or Proton, you can
+allow a trusted IPC bridge by setting `KEROSENE_DISCORD_BRIDGE` to the full Windows path of its
+executable before starting the game. The bridge must expose its process ID to Wine.
 
 ## Controls
 

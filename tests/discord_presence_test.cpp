@@ -31,9 +31,20 @@ void log(const char* format, ...) {
 
 static const char* testLayer = "larp (CNF)";
 const char* ui::presenceLayer() { return testLayer; }
+bool wine::detected() { return false; }
 
 namespace {
 using namespace discordPresence;
+
+bool testPeer(HANDLE pipe, HANDLE&) {
+    ULONG pid = 0;
+    return GetNamedPipeServerProcessId(pipe, &pid) && pid == GetCurrentProcessId();
+}
+
+const wchar_t* testImage = nullptr;
+bool checkTestImage(HANDLE pipe, HANDLE& worker) {
+    return testPeer(pipe, worker) && startSignerCheck(testImage, worker);
+}
 
 struct Peer {
     HANDLE pipe;
@@ -92,8 +103,9 @@ void checkCard(const json::Value& request, const std::string& expected, std::tim
 }
 }  // namespace
 
-int main() {
+int wmain(int argc, wchar_t** argv) {
     using namespace discordPresence;
+    assert(argc == 1 || argc == 2);  // optional path to a signed Discord executable
     assert(enabled());
     enabled() = false;
     tick(1);
@@ -125,6 +137,8 @@ int main() {
     checkCard(sample, "Playing LarpCity with Kerosene", 42, "larp/raw/apps/launcher/assets/badge-256.png", "LarpCity");
     assert(json::parse(activity("SHADDER (larp)", 42), &sample));
     checkCard(sample, "Playing SHADDER (larp) with Kerosene", 42, "shadder_logo_transparent.png", "SHADDER (larp)");
+    assert(json::parse(activity("SHADDER Native", 42), &sample));
+    checkCard(sample, "Playing SHADDER Native with Kerosene", 42, "shadder_logo_transparent.png", "SHADDER Native");
     for (const char* name : {"VIctory", "foxhound", "Ocean Drive", "Larp (GIMZZY)", "larp-amd", "larp-dilih",
                              "MiniXS (larp)", "Nerr (larp)", "Nerr 7", "DarlingLucia", "Tequila (Vodka)",
                              "Vodka Continued", "VIctory Bogdy", "larp-more-better (larp)", "bandaid (larp)",
@@ -136,8 +150,32 @@ int main() {
     const std::wstring prefix = LR"(\\.\pipe\kerosene-presence-test-)" + std::to_wstring(GetCurrentProcessId()) + L"-";
     std::wstring clientPrefix = prefix;
     clientPrefix[2] = L'?';  // the same Windows namespace spelling used by Discord's client
+    {
+        Peer peer(prefix);
+        Session untrusted;
+        untrusted.tick(1, clientPrefix.c_str());  // production verifier must reject the test process
+        assert(untrusted.pipe == INVALID_HANDLE_VALUE);
+        char data[8];
+        DWORD n = 0;
+        assert(!ReadFile(peer.pipe, data, sizeof data, &n, nullptr) && !n);  // not even a handshake
+    }
+    // The test binary must fail the real signer check. Optionally check a local Discord file
+    // through the same background worker without starting or contacting the installed client.
+    for (int i = 0; i < argc; ++i) {
+        testImage = argv[i];
+        Peer peer(prefix);
+        Session pending;
+        pending.tick(1, clientPrefix.c_str(), checkTestImage);
+        assert(pending.checking && pending.phase == Session::Waiting);
+        peer.empty();
+        assert(WaitForSingleObject(pending.checking, 10000) == WAIT_OBJECT_0);
+        pending.tick(2, clientPrefix.c_str(), checkTestImage);
+        assert(!pending.checking);
+        if (i) assert(peer.request(Handshake).s("client_id") == kClientId);
+        else assert(pending.pipe == INVALID_HANDLE_VALUE);
+    }
     Session s;
-    auto step = [&](double now) { s.tick(now, clientPrefix.c_str()); };
+    auto step = [&](double now) { s.tick(now, clientPrefix.c_str(), testPeer); };
     step(1);  // no server
     assert(s.pipe == INVALID_HANDLE_VALUE);
     const auto started = s.start;
@@ -181,7 +219,7 @@ int main() {
         testLayer = "Vodka";
         step(88);
         peer.request(Handshake);
-        peer.send(Frame, R"({"evt":"READY"})");
+        peer.send(Frame, R"({"cmd":"DISPATCH","evt":"READY"})");
         step(89);
         checkCard(peer.request(Frame), "Playing VODKA with Kerosene", started, "vodka/raw/launcher/src-tauri/icons/icon.png", "VODKA");
         s.stop(true);  // disable before acknowledgement
@@ -189,12 +227,13 @@ int main() {
         assert(clear.s("nonce") == "clear" && clear.get("args")->get("activity")->type == json::Value::Null);
         assert(!s.start && s.pipe == INVALID_HANDLE_VALUE);
     }
-    for (int test = 0; test < 4; ++test) {
+    for (int test = 0; test < 5; ++test) {
         Peer peer(prefix);
         step(100);
         peer.request(Handshake);
         if (test == 0) peer.send(Frame, R"({"evt":"ERROR"})");
         if (test == 1) peer.send(Frame, "bad json");
+        if (test == 4) peer.send(Frame, R"({"evt":"READY"})");
         if (test == 2) {
             const Header h{Frame, 65537};
             peer.put(&h, sizeof h);
@@ -205,10 +244,10 @@ int main() {
     }
     {
         Peer peer(prefix);
-        g_session.tick(1, clientPrefix.c_str());
+        g_session.tick(1, clientPrefix.c_str(), testPeer);
         peer.request(Handshake);
-        peer.send(Frame, R"({"evt":"READY"})");
-        g_session.tick(2, clientPrefix.c_str());
+        peer.send(Frame, R"({"cmd":"DISPATCH","evt":"READY"})");
+        g_session.tick(2, clientPrefix.c_str(), testPeer);
         peer.request(Frame);
         yieldToOwner();  // must not send a clear for the new owner
         char data[8];
@@ -218,13 +257,13 @@ int main() {
     }
     {
         Peer peer(prefix);
-        g_session.tick(1, clientPrefix.c_str());
+        g_session.tick(1, clientPrefix.c_str(), testPeer);
         peer.request(Handshake);
-        peer.send(Frame, R"({"evt":"READY"})");
-        g_session.tick(2, clientPrefix.c_str());
+        peer.send(Frame, R"({"cmd":"DISPATCH","evt":"READY"})");
+        g_session.tick(2, clientPrefix.c_str(), testPeer);
         peer.request(Frame);
         peer.send(Frame, R"({"cmd":"SET_ACTIVITY","nonce":"show"})");
-        g_session.tick(3, clientPrefix.c_str());
+        g_session.tick(3, clientPrefix.c_str(), testPeer);
         assert(g_session.phase == Session::Active);
         enabled() = false;
         tick(4);
