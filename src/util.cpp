@@ -448,6 +448,8 @@ bool Ini::load(const std::wstring& path) {
 }
 
 bool Ini::save(const std::wstring& path, const char* header) const {
+    // Other modules also update settings.ini. A partial read must never erase a Discord opt-out.
+    if (unread && path == dataDir() + L"settings.ini") return false;
     std::string out;
     if (header) out += header;
     for (const auto& p : kv) out += p.first + "=" + p.second + "\n";
@@ -455,6 +457,7 @@ bool Ini::save(const std::wstring& path, const char* header) const {
 }
 
 void Ini::saveSoon(const std::wstring& path, const char* header) const {
+    if (unread && path == dataDir() + L"settings.ini") return;
     std::string out;
     if (header) out += header;
     for (const auto& p : kv) out += p.first + "=" + p.second + "\n";

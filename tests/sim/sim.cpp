@@ -6870,13 +6870,18 @@ static int discordRun() {
     toggle();
     CHECK(sharing() == 1 && saved("discord_presence=1"), "opt-in committed");
     util::holdFiles({path}, 30);
-    const auto before = g_notes.size();
+    ui::testWarnings(false);
+    auto visible = [](const char* text) {
+        for (const auto& toast : ui::testToasts()) if (toast.find(text) != std::string::npos) return true;
+        return false;
+    };
     toggle();
-    CHECK(sharing() == 0 && saved("discord_presence=1") && notedSince("Couldn't save", before),
-          "write held: sharing stops and the user knows it wasn't saved");
+    CHECK(sharing() == 0 && saved("discord_presence=1"), "write held: sharing stops immediately");
+    CHECK(visible("Discord sharing is off"), "session-only opt-out is visible with warnings disabled");
     util::holdFiles({path}, 0);
     settingsm::save();
     CHECK(saved("discord_presence=0"), "next save retries the opt-out");
+    CHECK(visible("Discord sharing preference saved"), "successful retry is confirmed");
     toggle();
     instance::simTakenOver(); frames(2);
     CHECK(sharing() == 1 && util::writeFile(path, "other_key=keep\ndiscord_presence=0\n"), "other owner opts out");

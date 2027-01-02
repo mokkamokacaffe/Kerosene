@@ -714,11 +714,12 @@ static void saveSettings(bool sharingChanged) {
     util::Ini saved;
     if (!ini.unread && ini.save(path(), header) && saved.load(path()) && !saved.unread &&
         saved.get("discord_presence") == (share ? "1" : "0")) {
+        if (g_retryDiscordOff && !share) util::notify("Discord sharing preference saved.");
         g_retryDiscordOff = false;
         return;
     }
     discordPresence::enabled() = false;
-    if (sharingChanged) util::notify("Discord sharing is off for now. Couldn't save. Change a setting to retry.");
+    if (sharingChanged) util::notify("Discord sharing is off for this session only. Change a setting to retry saving.");
     g_retryDiscordOff = true;
 }
 
