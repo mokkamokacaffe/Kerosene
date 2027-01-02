@@ -139,7 +139,7 @@ int wmain(int argc, wchar_t** argv) {
     checkCard(sample, "Playing SHADDER (larp) with Kerosene", 42, "shadder_logo_transparent.png", "SHADDER (larp)");
     assert(json::parse(activity("SHADDER Native", 42), &sample));
     checkCard(sample, "Playing SHADDER Native with Kerosene", 42, "shadder_logo_transparent.png", "SHADDER Native");
-    for (const char* name : {"VIctory", "foxhound", "Ocean Drive", "Larp (GIMZZY)", "larp-amd", "larp-dilih",
+    for (const char* name : {"EngineHook", "CNF 2.0", "VIctory", "foxhound", "Ocean Drive", "Larp (GIMZZY)", "larp-amd", "larp-dilih",
                              "MiniXS (larp)", "Nerr (larp)", "Nerr 7", "DarlingLucia", "Tequila (Vodka)",
                              "Vodka Continued", "VIctory Bogdy", "larp-more-better (larp)", "bandaid (larp)",
                              "vodka-rdna (Vodka)", "LarpSandwich", "CoinTosser"}) {

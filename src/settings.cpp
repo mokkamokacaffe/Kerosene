@@ -6,6 +6,7 @@
 #include "surface_grip.h"
 #include "vhx.h"
 #include "workshop.h"
+#include "blocklist.h"
 #include "fulltest.h"
 
 #include <ctime>
@@ -176,6 +177,8 @@ void exportDiagnosticLog() {
             report += addons::diagnosticSummary();
             report += "\n=== Workshop ===\n";
             report += workshop::diagnosticSummary();
+            report += "\n=== Known Bad Files ===\n";
+            report += blocklist::diagnosticSummary();
 
             auto parentOf = [](std::wstring d) {
                 while (!d.empty() && (d.back() == L'\\' || d.back() == L'/')) d.pop_back();
@@ -524,18 +527,27 @@ bool hotkeyUsesPad(int combo, std::string* who) {
     return false;
 }
 
+static void loadSettings(util::Ini& ini) {
+    const auto file = path();
+    if (ini.load(file)) return;
+#ifdef _WIN32
+    // A failed existence check can also mean access denied. Only use first-run defaults for a missing file.
+    const DWORD attributes = GetFileAttributesW(file.c_str());
+    const DWORD error = GetLastError();
+    ini.unread = attributes != INVALID_FILE_ATTRIBUTES || (error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND);
+#endif
+}
+
 void refreshDiscordPresence() {
     // A different copy may have switched sharing off. Never resume on a missing or unreadable file.
     util::Ini ini;
-    bool readError = false;
-    discordPresence::enabled() = !g_retryDiscordOff && ini.load(path(), &readError) && !readError &&
+    discordPresence::enabled() = !g_retryDiscordOff && ini.load(path()) && !ini.unread &&
                                  ini.get("discord_presence", "1") == "1";
 }
 
 void load() {
     util::Ini ini;
-    bool readError = false;
-    ini.load(path(), &readError);
+    loadSettings(ini);
     i18n::setLanguage(ini.get("language", "en-US"));
     ui::Settings& s = ui::settings;
     s.language = i18n::language();
@@ -568,7 +580,7 @@ void load() {
     s.newTags = ini.geti("new_tags", s.newTags) != 0;
     updates::enabled() = ini.geti("update_check", 1) != 0;
     // Default on only when the key is absent. Keep an explicit opt-out across upgrades.
-    discordPresence::enabled() = !g_retryDiscordOff && !readError && ini.get("discord_presence", "1") == "1";
+    discordPresence::enabled() = !g_retryDiscordOff && !ini.unread && ini.get("discord_presence", "1") == "1";
     vehicles::setPlate(ini.get("vehicle_plate"));
     keroradio::read(ini);
     ui::setSeenNewList(ini.get("new_seen"));
@@ -614,6 +626,7 @@ void load() {
     }
     addons::readSettings(ini);
     workshop::readSettings(ini);  // 0.13.5
+    blocklist::readSettings(ini); // 0.15.7
     hud::readSettings(ini);       // 0.13.5: HUD widgets
     input::readSettings(ini);     // 0.13.5: addons' hotkeys
     wardrobe::readSettings(ini);  // 0.15.0 (#407)
@@ -623,9 +636,8 @@ void load() {
 static void saveSettings(bool sharingChanged) {
     if (sharingChanged && !discordPresence::enabled()) discordPresence::stop();
     util::Ini ini;
-    bool unreadable = false;
-    ini.load(path(), &unreadable);
-    if (unreadable && !sharingChanged && !g_retryDiscordOff) return;
+    loadSettings(ini);
+    if (ini.unread && !sharingChanged && !g_retryDiscordOff) return;
     const ui::Settings& s = ui::settings;
     ini.setf("menu_x", s.x);
     ini.setf("menu_y", s.y);
@@ -661,6 +673,7 @@ static void saveSettings(bool sharingChanged) {
     keroradio::write(ini);
     addons::writeSettings(ini);
     workshop::writeSettings(ini);  // 0.13.5
+    blocklist::writeSettings(ini); // 0.15.7
     hud::writeSettings(ini);       // 0.13.5
     input::writeSettings(ini);     // 0.13.5: addons' hotkeys
     static constexpr char header[] = "# Kerosene settings (written by the menu; safe to edit while the game is closed)\n"
@@ -674,14 +687,17 @@ static void saveSettings(bool sharingChanged) {
                          "# or auto (F7/F8/F9/F11/F5; F6/F8/Home/F11/F5 under darner;\n"
                          "# F4/F3/F1/F11/F12 under larp (End for First Person under larp-more-better); F5/F8/Home/F11/F12 under\n"
                          "# Nerr (F11/Page Down/Page Up/End/F12 under Nerr 7); F4/F2/Home/F11/End under MiniXS;\n"
-                         "# F4/F3/F2/F11/F12 under Vodka; F4/Scroll Lock/F2/Home/End under Tequila; F4/F3/F2/End/F12 under SHADDER;\n"
+                         "# F4/F3/F2/F11/F12 under Vodka; F4/Scroll Lock/F2/Home/End under Tequila and EngineHook;\n"
+                         "# F7/F8/F9/Home/F5 under CNF 2.0;\n"
+                         "# F4/F3/F2/End/F12 under SHADDER;\n"
                          "# F4/Delete/F2/Home/End under SHADDER Native;\n"
                          "# F7/F8/F3/End/F5 under Coroq; F9/Page Down/Home/F11/End under DarlingLucia;\n"
                          "# F6/F8/Home/End/F5 under Suspect Native, F4/F2/F1/Home/F12 under Suspect Classic;\n"
                          "# F3/Scroll Lock/F2/F11/F12 under Leila; F2/Scroll Lock/End/F11/F12 under Mandy). Not the emulator's own keys: darner\n"
                          "# F1-F4/F7/F9/F10/F12, larp F2/F5-F10, Nerr F1-F4/F6/F7/F9/F10, MiniXS F1/F3/F5-F8/F10/F12, Vodka F5-F10,\n"
                          "# Tequila F1/F3/F5-F12, SHADDER F5-F11/Insert (Native: F1/F3/F12/Page Up/Page Down too), Coroq F9-F12/Insert, DarlingLucia F1/F3-F8/F10/F12/Insert,\n"
-                         "# Suspect Native F1-F4/F7/F9-F12, Suspect Classic F3/F5-F11/End, Leila F1/F4-F9, Mandy F1/F3-F8.\n"
+                         "# Suspect Native F1-F4/F7/F9-F12, Suspect Classic F3/F5-F11/End, Leila F1/F4-F9, Mandy F1/F3-F8,\n"
+                         "# EngineHook F6-F12, CNF 2.0 F10/F11.\n"
                          "# Pad combos (menu_pad, clean_pad, ...: two buttons held together): two of A B X Y LB RB LT RT LS RS\n"
                          "# View Menu Up Down Left Right, as RB+Left, or one alone (not A, B, Menu, LT or RT), as X; none (menu_pad: auto, RB+Left). Not RB+Right (ViceMenu's).\n"
                          "# Reload Plugins: its key is ViceHook's own (ViceHook.ini beside ViceHook.dll: [keys] reload_key=Insert, or\n"
@@ -696,7 +712,7 @@ static void saveSettings(bool sharingChanged) {
     const bool share = discordPresence::enabled();
     ini.seti("discord_presence", share);
     util::Ini saved;
-    if (!unreadable && ini.save(path(), header) && saved.load(path(), &unreadable) && !unreadable &&
+    if (!ini.unread && ini.save(path(), header) && saved.load(path()) && !saved.unread &&
         saved.get("discord_presence") == (share ? "1" : "0")) {
         g_retryDiscordOff = false;
         return;
@@ -818,6 +834,12 @@ int buildMenu() {
         .link("Workshop", workshop::settingsMenu(), "Themes and addons from kerosene.gg: on or off, automatic updates, "
               "the picture cache.")
         .markNew("0.13.5")
+        .toggle("Block Known Bad Files", &blocklist::enabled(), "Asks kerosene.gg for a signed list of files known to be bad, and moves "
+                "those out of the mods folder, also ones you put there yourself. Only the list is downloaded; nothing about you or your files "
+                "is sent. It can't stop a bad file nobody has reported yet.", [] { save(); })
+        .markNew("0.15.7")
+        .link("Blocked Files", blocklist::page(), "The known bad files Kerosene moved out of the mods folder.")
+        .markNew("0.15.7")
         .link("Diagnostics", diag, "What this game build supports, checked live.")
         .action("Reload Data Files", "Re-read vehicles.txt, peds.txt, bookmarks.txt and locations.txt from the Kerosene folder.", [] {
             models::load();
@@ -853,6 +875,7 @@ int buildMenu() {
             addons::shutdown();
             studio::flush();
             ui::close();
+            blocklist::unload();
             g_unloaded = true;
             discordPresence::stop();
             util::notify("Kerosene unloaded");
@@ -1052,7 +1075,6 @@ int buildMenu() {
                   "build: it can't be spawned or become (the same for everyone).", [] {
                 return util::fmt("%d / %d / %zu", models::accepted(models::PEDS), models::checked(models::PEDS), models::list(models::PEDS).size());
             })
-            .info("Camera Rotation Units", "Learned in game from the gameplay camera.", [] { return i18n::tr(game::rotIsDegrees() ? "degrees" : "radians"); })
             .info("Background Job", "", [] { return jobs::busy() ? i18n::tr(jobs::current()) : i18n::tr("idle"); })
             .info("Weapon Carry Classes", "Loadouts sort weapons into long guns, handguns and melee by the class the "
                   "game itself uses (build 1.0.2.1).", [] {

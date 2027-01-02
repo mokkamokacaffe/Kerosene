@@ -1,4 +1,4 @@
-# Kerosene v0.15.6-alpha
+# Kerosene v0.15.7-alpha
 
 <p align="center">
   <img src="https://github.com/user-attachments/assets/eb4a60bf-39e7-4843-a749-6da4acd803c0" alt="Kerosene.gg" width="55%">
@@ -28,9 +28,9 @@ Kerosene runs on GTA VI 1.0.2.1 (the Xbox Series build). Pick the zip for your e
 
 | You play on | Download |
 |---|---|
-| **larp** and its forks (Nerr, larp-more-better, larp-amd, MiniXS, LarpCity, bandaid), **Vodka**, **Vodka Continued**, **Tequila**, **vodka-rdna**, **SHADDER** | [`larp.zip`](https://kerosene.gg/download/) |
+| **CNF 2.0**, **larp** and its forks (Nerr, larp-more-better, larp-amd, MiniXS, LarpCity, bandaid), **Vodka**, **Vodka Continued**, **Tequila**, **vodka-rdna**, **SHADDER** | [`larp.zip`](https://kerosene.gg/download/) |
 | **VIctory**, **foxhound**, **Ocean Drive**, **darner** | [`victory-darner.zip`](https://kerosene.gg/download/victory-darner) |
-| **Coroq**, **Suspect**, **Leila**, **DarlingLucia**, **VIctory Bogdy**, **clancy-larp**, **Mandy**, **vcrr**, **Kestrel Next**, **ReVIve** | Either one |
+| **Coroq**, **Suspect**, **Leila**, **EngineHook**, **DarlingLucia**, **VIctory Bogdy**, **clancy-larp**, **Mandy**, **vcrr**, **Kestrel Next**, **ReVIve** | Either one |
 
 ## Install
 
@@ -43,18 +43,22 @@ Kerosene runs on GTA VI 1.0.2.1 (the Xbox Series build). Pick the zip for your e
 
 Prefer an app? Get the [Kerosene Installer](https://github.com/ACDevkit/Kerosene-Installer/releases/latest). Every menu key, installing by hand and help: the [install docs](https://kerosene.gg/docs/#install).
 
-## New in 0.15.6
+## New in 0.15.7
 
-- **Mod Shop Anywhere opens on Tequila 1.0**, by [vulcan-raven](https://github.com/vulcan-raven) ([#646](https://github.com/ACDevkit/Kerosene/pull/646); [#638](https://github.com/ACDevkit/Kerosene/issues/638), reported by [jonaaa20](https://github.com/jonaaa20))
-- **No more "Kerosene was just reloaded" every time** you open an Anywhere menu ([#637](https://github.com/ACDevkit/Kerosene/issues/637), reported by [tw1st31337](https://github.com/tw1st31337))
-- **No more big FPS drop** when Mod Shop Anywhere opens: it loads at your frame rate now, in about 2 seconds. Barber, Nails, Tattoo and Clothes Anywhere do the same
-- **The weather you pick stays:** it no longer changes back by itself on Coroq, Vodka Continued and other launchers with a weather fix of their own, and Keep This Weather puts a changed one back at once ([#644](https://github.com/ACDevkit/Kerosene/issues/644), reported by [IAmZT90](https://github.com/IAmZT90))
-- **Training locks** no longer wear out your health and stamina ([#617](https://github.com/ACDevkit/Kerosene/issues/617), found by [RadicalInquisitor](https://github.com/RadicalInquisitor))
-- **KERO Radio with VISE** should no longer crash the game, by [Ruslik31](https://github.com/Ruslik31) ([#616](https://github.com/ACDevkit/Kerosene/pull/616); [#614](https://github.com/ACDevkit/Kerosene/issues/614))
-- **Make It My Personal Vehicle** no longer makes the car disappear, by [fraustiz](https://github.com/fraustiz) ([#419](https://github.com/ACDevkit/Kerosene/pull/419))
-- **Searches** find every Turkish i and accented capitals, by [3150214587](https://github.com/3150214587) ([#610](https://github.com/ACDevkit/Kerosene/pull/610); [#542](https://github.com/ACDevkit/Kerosene/issues/542), reported by [bugycugy](https://github.com/bugycugy))
-- **No more false virus alarm** over `install.bat`: VirusTotal finds nothing in it or in `update.bat` (0 of 62)
-- **ViceHook 0.38.1** in both zips, with [one crash fix](https://github.com/0x000NULL/vicehook/releases/tag/v0.38.1): the game could close when you loaded a save after a failed spawn
+- **Extra protection for your mods folder:** Block Known Bad Files keeps files known to be bad out. Nothing is deleted, and nothing about you is sent
+- **Two more launchers:** **EngineHook** (either zip, menu on **F4**) and **CNF 2.0** (`larp` zip, menu on **F7**; [#685](https://github.com/ACDevkit/Kerosene/issues/685))
+- **Add All to Wardrobe** reminds you to save first ([#667](https://github.com/ACDevkit/Kerosene/issues/667), [#655](https://github.com/ACDevkit/Kerosene/issues/655))
+
+**Fixed:**
+
+- **Noclip** stops when you let go, and Noclip, Freecam and Spooner Mode go where you look ([#658](https://github.com/ACDevkit/Kerosene/pull/658) by A6uh, [#432](https://github.com/ACDevkit/Kerosene/issues/432))
+- **Auto Drive** no longer crawls after it brakes hard ([#686](https://github.com/ACDevkit/Kerosene/issues/686), [#572](https://github.com/ACDevkit/Kerosene/issues/572))
+- **Full Upgrade** picks only tire grips made for your vehicle ([#665](https://github.com/ACDevkit/Kerosene/issues/665), [#666](https://github.com/ACDevkit/Kerosene/pull/666) by 3150214587)
+- **Body Shape** keeps working after a plugin reload ([#180](https://github.com/ACDevkit/Kerosene/pull/180) by RageMC, [#457](https://github.com/ACDevkit/Kerosene/pull/457) by Infiexe)
+- **Pause Mission Timers** works with VISE ([#663](https://github.com/ACDevkit/Kerosene/pull/663) by krsy, [#661](https://github.com/ACDevkit/Kerosene/issues/661))
+- **Smaller ones:** the new folders of ReVIve, vcrr, Coroq and Tequila, saved outfits, Reveal Map, cleaner plugin reloads ([#491](https://github.com/ACDevkit/Kerosene/pull/491) by maqrashi) and the log with VISE ([#681](https://github.com/ACDevkit/Kerosene/pull/681) by 3150214587, [#639](https://github.com/ACDevkit/Kerosene/issues/639))
+
+**About Block Known Bad Files:** it gets a signed list from kerosene.gg at the start and every 3 hours, and compares it on your PC. It isn't a virus scanner: it knows only files that are on the list, and one that was there before you started the game may have run once. See what was moved, or switch it off, in **Settings > Advanced**. [More about it](docs/WORKSHOP.md#known-bad-files).
 
 Older versions: the [changelog](CHANGELOG.md), or [kerosene.gg/changelog](https://kerosene.gg/changelog/).
 
@@ -110,6 +114,10 @@ Change them in **Settings > Hotkeys**. All of them: the [hotkey docs](https://ke
 - **Themes:** the [themes guide](https://kerosene.gg/docs/themes/)
 - **Translations:** [docs/TRANSLATING.md](docs/TRANSLATING.md)
 - **Kerosene itself:** install Visual Studio 2022 or newer with **Desktop development with C++** and run `build.bat`. More: [docs/DEVELOPING.md](docs/DEVELOPING.md)
+
+## Security
+
+Found a security problem? Report it privately: [SECURITY.md](SECURITY.md). It also says how to check your download, what Kerosene connects to, and what to do if you ran something bad.
 
 ## Credits
 
